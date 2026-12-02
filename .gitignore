@@ -1,0 +1,7 @@
+node_modules/
+.env
+data/
+.probe/
+.impeccable/mocks/
+.impeccable/review/
+.impeccable/hook.cache.json

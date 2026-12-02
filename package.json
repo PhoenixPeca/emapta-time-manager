@@ -1,0 +1,26 @@
+{
+  "name": "emapta-time-manager",
+  "version": "1.0.0",
+  "description": "Logs into MyEmapta HCM with email 2FA, screenshots the dashboard and sends it via Pushover",
+  "scripts": {
+    "start": "node src/server.js",
+    "capture": "node src/cli.js",
+    "dev": "node --watch src/server.js",
+    "docker:up": "docker compose up -d --build",
+    "docker:logs": "docker compose logs -f",
+    "docker:capture": "docker compose exec emapta-time-manager node src/cli.js",
+    "test": "DOTENV_CONFIG_PATH=/dev/null ALLOW_CLOCK_ACTIONS=no EMAPTA_USERNAME= EMAPTA_PASSWORD= IMAP_HOST= PUSHOVER_TOKEN= node --test test/"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "imapflow": "^2.12.2",
+    "mailparser": "^3.15.0",
+    "node-cron": "^4.6.0",
+    "playwright": "1.65.1"
+  }
+}

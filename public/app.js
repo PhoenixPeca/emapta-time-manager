@@ -1,0 +1,688 @@
+const $ = (id) => document.getElementById(id);
+const LETTERS = 'ABCDEFGH';
+const state = { runs: [], steps: [], running: false, nextRun: null, schedule: null, config: null, selected: null, frameOverride: null, details: new Map() };
+const developed = new Set();
+
+// Every time on the panel is Philippine time, the zone the schedules run on, wherever it is viewed from.
+const TZ = 'Asia/Manila';
+const fmtDate = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: TZ }); // Mon 30 Nov, as in the calendar
+const fmtTime = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: TZ });
+const fmtClock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: TZ });
+const fmtRetry = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: TZ });
+
+function dur(a, b) {
+  if (!a) return '';
+  const s = Math.max(0, Math.round(((b ? new Date(b) : new Date()) - new Date(a)) / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+}
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const icon = (name) => `<svg class="ic" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+
+const ACTION_LABEL = { 'clock-in': 'Clock-in', 'clock-out': 'Clock-out' };
+const TRIGGER_LABEL = { cli: 'CLI', schedule: 'Schedule', calendar: 'Calendar', 'calendar-warmup': 'Calendar', 'weekly-holidays': 'Weekly' };
+
+/** What a run is: Screenshot, Warm-up, Holidays, or Clock-in / Clock-out. */
+function kind(run) {
+  if (run.trigger === 'calendar-warmup') return 'Warm-up';
+  if (run.action === 'holidays') return 'Holidays';
+  if (ACTION_LABEL[run.action]) return ACTION_LABEL[run.action];
+  return 'Screenshot';
+}
+const isClock = (run) => Boolean(ACTION_LABEL[run.action]);
+// Kept for the frame caption: "Clock-out · Dry run", "Warm-up", ...
+const actionTag = (run) => (isClock(run) ? `${kind(run)} · ${run.mode === 'live' ? 'Live' : 'Dry run'}` : kind(run));
+
+/** The time a clock action recorded, e.g. "4:06 PM", from its step detail. */
+const clockTime = (run) => run.steps?.find((s) => s.key === 'shift')?.detail?.match(/\d{1,2}:\d{2}\s*[AP]M/i)?.[0] || '';
+
+/** { cls, text (header), short (run list) } */
+function outcome(run) {
+  const k = kind(run);
+  if (run.status === 'running') return { cls: 'live', text: 'Running', short: `${k} · running` };
+  if (run.status === 'failed') {
+    const pressed = run.mode === 'live' ? (run.clicked ? ' · Button was pressed' : ' · Not pressed') : '';
+    return { cls: 'bad', text: `${run.error || 'Failed'}${pressed}`, short: `${k} · failed` };
+  }
+  if (isClock(run)) {
+    const verb = run.action === 'clock-in' ? 'in' : 'out';
+    if (run.outcome === 'done') return { cls: 'ok', text: `Clocked ${verb} at ${clockTime(run)}`, short: `${k} · ${clockTime(run)}` };
+    if (run.outcome === 'already-done') return { cls: 'ok', text: `Already clocked ${verb}${clockTime(run) ? ` at ${clockTime(run)}` : ''}`, short: `${k} · no change` };
+    return { cls: 'ok', text: 'Dry run passed · Not pressed', short: `${k} · dry run` };
+  }
+  if (k === 'Warm-up') return { cls: 'ok', text: 'Warm-up passed', short: 'Warm-up' };
+  if (k === 'Holidays') return { cls: 'ok', text: 'Holidays updated', short: 'Holidays' };
+  const sent = run.steps?.find((s) => s.key === 'notify')?.status === 'done';
+  return { cls: 'ok', text: sent ? 'Screenshot sent' : 'Screenshot taken', short: 'Screenshot' };
+}
+
+function toast(msg, bad = false) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = `toast show${bad ? ' bad' : ''}`;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (t.className = 'toast'), 4200);
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || res.statusText);
+  return body;
+}
+
+/* ---------- Rail ---------- */
+function renderRuns() {
+  const el = $('runs');
+  if (!state.runs.length) {
+    el.innerHTML = '<p class="rail-hint">No runs</p>';
+    return;
+  }
+  el.innerHTML = state.runs
+    .map((r) => {
+      const o = outcome(r);
+      const d = new Date(r.startedAt);
+      return `<button class="run-item" type="button" data-id="${r.id}" aria-current="${r.id === state.selected}">
+        <span class="edge run-code">Run ${r.id}<span class="t">${fmtTime.format(d)}</span></span>
+        <span class="run-date">${fmtDate.format(d)}${TRIGGER_LABEL[r.trigger] ? ` · ${TRIGGER_LABEL[r.trigger]}` : ''}</span>
+        <span class="run-out ${o.cls}">${esc(o.short)}</span>
+      </button>`;
+    })
+    .join('');
+}
+
+function renderSetup() {
+  const c = state.config;
+  if (!c) return;
+  const row = (ok, label, sub, test) => `<li>
+      <span class="${ok ? 'ok' : 'no'}">${icon(ok ? 'check' : 'x')}</span>
+      <span>${label}</span>
+      ${test && ok ? `<button class="rail-btn small" type="button" data-test="${test}">Test</button>` : '<span></span>'}
+      <span class="sub">${esc(sub)}</span>
+    </li>`;
+  $('setup').innerHTML = [
+    row(c.emapta.ready, 'MyEmapta', c.emapta.ready ? c.emapta.username : 'Not set in .env'),
+    row(c.imap.ready, 'Mailbox', c.imap.ready ? `${c.imap.user} @ ${c.imap.host}` : 'Not set in .env', 'imap'),
+    row(c.pushover.ready, 'Pushover', c.pushover.ready ? 'Configured' : 'Not set in .env', 'pushover'),
+  ].join('');
+}
+
+/* ---------- Header ---------- */
+function renderHeader(run) {
+  const runBtn = $('run-now');
+  runBtn.disabled = state.running;
+  runBtn.classList.toggle('busy', state.running);
+  runBtn.querySelector('span').textContent = state.running ? 'Running…' : 'Screenshot';
+  $('reset-session').disabled = state.running;
+
+  const s = state.schedule;
+  $('next-run').textContent =
+    s?.enabled && state.nextRun
+      ? `Screenshots · ${fmtDate.format(new Date(state.nextRun))}, ${fmtTime.format(new Date(state.nextRun))}`
+      : s?.enabled
+        ? 'Screenshots on'
+        : 'Screenshots off';
+
+  const out = $('run-outcome');
+  $('delete-run').hidden = !run || run.status === 'running';
+  $('clear-runs').disabled = !state.runs.some((r) => r.status !== 'running');
+  if (!run) {
+    $('run-title').textContent = 'No runs yet';
+    out.className = 'outcome';
+    out.textContent = state.config && !(state.config.emapta.ready && state.config.imap.ready && state.config.pushover.ready) ? 'Complete the connections in .env.' : 'Take a screenshot to start.';
+    return;
+  }
+  const d = new Date(run.startedAt);
+  $('run-title').textContent = `Run ${run.id} · ${fmtDate.format(d)}, ${fmtTime.format(d)}`;
+  const o = outcome(run);
+  out.className = `outcome ${o.cls}`;
+  const tail = run.status === 'running' ? ` · ${dur(run.startedAt)}` : ` · ${dur(run.startedAt, run.endedAt)}`;
+  out.innerHTML = `${run.status === 'delivered' ? icon('check') : run.status === 'failed' ? icon('x') : ''}<span>${esc(o.text)}${tail}</span>`;
+}
+
+/* ---------- Main frame ---------- */
+function renderFrame(run) {
+  const frame = $('frame');
+  const media = $('frame-media');
+  const cap = $('frame-cap');
+  frame.className = 'frame';
+
+  if (!run) {
+    media.innerHTML = `<div class="empty"><strong>No runs</strong>Screenshots and clock actions appear here.</div>`;
+    cap.innerHTML = '';
+    return;
+  }
+
+  const override = state.frameOverride && run.steps.find((s) => s.key === state.frameOverride);
+  const letter = (key) => LETTERS[run.steps.findIndex((s) => s.key === key)];
+
+  if (override?.shot) {
+    media.innerHTML = `<img src="${override.shot}" alt="Step ${esc(override.label)}, run ${run.id}" class="fit">`;
+    cap.innerHTML = `<span class="muted">${run.id}${letter(override.key)} · ${esc(override.label)}</span><a href="${override.shot}" target="_blank" rel="noopener">Full size</a><button type="button" data-back>Back</button>`;
+    if (override.status === 'failed') frame.classList.add('failed');
+    return;
+  }
+
+  if (run.status === 'delivered' && run.shot) {
+    media.innerHTML = `<img src="${run.shot}" alt="MyEmapta dashboard, run ${run.id}">`;
+    frame.classList.add('circled');
+    const key = isClock(run) ? 'shift' : 'dashboard';
+    cap.innerHTML = `<span>${run.id}${letter(key)} · ${esc(actionTag(run))}</span><a href="${run.shot}" target="_blank" rel="noopener">Full size</a>`;
+    return;
+  }
+
+  if (run.status === 'running') {
+    const active = run.steps.find((s) => s.status === 'active');
+    frame.classList.add('dark');
+    media.innerHTML = `<div class="exposing"><span class="edge">${active ? `${run.id}${letter(active.key)} · ${esc(active.label)}` : 'Starting'}</span>${esc(active?.detail || '')}</div>`;
+    cap.innerHTML = `<span class="muted">Run ${run.id} · ${esc(kind(run))} · ${dur(run.startedAt)}</span>`;
+    return;
+  }
+
+  const failedStep = run.steps.find((s) => s.status === 'failed');
+  const evidence = run.errorShot || failedStep?.shot;
+  frame.classList.add('failed');
+  media.innerHTML = evidence
+    ? `<img src="${evidence}" alt="Screen when run ${run.id} failed" class="fit">`
+    : `<div class="empty"><strong>No screenshot</strong>${esc(run.error)}</div>`;
+  cap.innerHTML = `<span>${failedStep ? `${run.id}${letter(failedStep.key)} · ${esc(failedStep.label)} · ` : ''}Failed</span>`;
+}
+
+/* ---------- Contact strip ---------- */
+// Runs saved before the wording was tightened still carry the old step details.
+const LEGACY_DETAIL = [
+  [/^Session still valid, no login needed$/, 'Session valid'],
+  [/^Screenshot only$/, 'Not checked'],
+  [/^(Test run|Warm-up|Holiday refresh): not sent$/, 'Not sent'],
+  [/^Rehearsal OK · nothing clicked$/, 'Dry run · not pressed'],
+  [/^Holidays refreshed$/, 'Holidays updated'],
+  [/^\d+ KB$/, ''],
+];
+const stepDetail = (d) => {
+  if (!d) return d;
+  for (const [re, to] of LEGACY_DETAIL) if (re.test(d)) return to;
+  return d;
+};
+function renderStrip(run) {
+  const strip = $('strip');
+  const steps = run?.steps || state.steps.map((s) => ({ ...s, status: 'pending' }));
+  strip.innerHTML = steps
+    .map((s, i) => {
+      const code = run ? `${run.id}${LETTERS[i]}` : LETTERS[i];
+      const devKey = `${run?.id}:${s.key}:${s.shot}`;
+      const fresh = s.shot && !developed.has(devKey);
+      if (s.shot) developed.add(devKey);
+      const img = s.shot ? `<img src="${s.shot}" alt="" class="${fresh && run?.status === 'running' ? 'develop' : ''}" loading="lazy">` : '';
+      const pressed = state.frameOverride === s.key;
+      const thumb = s.shot
+        ? `<button class="thumb" type="button" data-frame="${s.key}" aria-pressed="${pressed}" aria-label="Show frame ${code}, ${esc(s.label)}">${img}</button>`
+        : `<span class="thumb" aria-hidden="true"></span>`;
+      let detail = '';
+      const sd = stepDetail(s.detail);
+      if (s.status === 'active') detail = `${sd || 'Running'} · ${dur(s.startedAt)}`;
+      else if (s.status === 'done') detail = [sd, dur(s.startedAt, s.endedAt)].filter(Boolean).join(' · ');
+      else if (s.status === 'failed') detail = sd || 'Failed';
+      else if (s.status === 'skipped') detail = sd || 'Skipped';
+      else detail = '—';
+      return `<li class="cell ${s.status}">
+        ${thumb}
+        <div class="cell-meta">
+          <div class="row"><span class="code">${code}</span><span class="label">${esc(s.label)}</span></div>
+          <div class="detail${s.key === 'notify' && s.status === 'done' ? ' ok' : ''}" title="${esc(detail)}">${esc(detail)}</div>
+        </div>
+      </li>`;
+    })
+    .join('');
+}
+
+function renderLog(run) {
+  const wrap = $('log-wrap');
+  const detail = run && state.details.get(run.id);
+  wrap.hidden = !run;
+  $('log').innerHTML = (detail?.log || [])
+    .map((l) => `<li><time>${fmtClock.format(new Date(l.at))}</time><span>${esc(l.msg)}</span></li>`)
+    .join('') || '<li><span></span><span>No entries.</span></li>';
+}
+
+function render() {
+  const run = state.runs.find((r) => r.id === state.selected) || null;
+  renderShiftBar();
+  renderRuns();
+  renderSetup();
+  renderHeader(run);
+  renderFrame(run);
+  renderStrip(run);
+  renderLog(run);
+}
+
+async function loadDetail(id) {
+  try {
+    state.details.set(id, await api(`/api/runs/${id}`));
+    if (id === state.selected) renderLog(state.runs.find((r) => r.id === id));
+  } catch {
+    /* run may have been pruned */
+  }
+}
+
+/** Re-read everything (a run started from the command line changed the list). */
+async function refresh() {
+  try {
+    const s = await api('/api/state');
+    const newest = s.runs[0]?.id;
+    const followNewest = state.selected == null || state.selected === state.runs[0]?.id;
+    Object.assign(state, { runs: s.runs, running: s.running, nextRun: s.nextRun });
+    const keep = state.runs.some((r) => r.id === state.selected);
+    const target = followNewest || !keep ? newest ?? null : state.selected;
+    if (target === state.selected) {
+      if (target != null) await loadDetail(target);
+      render();
+    } else select(target);
+  } catch {
+    /* next event will retry */
+  }
+}
+
+function select(id) {
+  state.selected = id;
+  state.frameOverride = null;
+  render();
+  if (id != null) loadDetail(id);
+}
+
+/* ---------- Data ---------- */
+async function load() {
+  const s = await api('/api/state');
+  Object.assign(state, { runs: s.runs, steps: s.steps, running: s.running, nextRun: s.nextRun, schedule: s.schedule, config: s.config, unlocked: s.clockActionsUnlocked });
+  for (const r of s.runs) for (const st of r.steps) if (st.shot) developed.add(`${r.id}:${st.key}:${st.shot}`);
+  fillSchedule();
+  select(state.runs[0]?.id ?? null);
+}
+
+function listen() {
+  const es = new EventSource('/api/events');
+  es.onmessage = (e) => {
+    const { run, running, nextRun, history } = JSON.parse(e.data);
+    state.running = running;
+    state.nextRun = nextRun;
+    if (history) return forget(history.deleted);
+    if (document.body.dataset.view === 'calendar' && (!running || e.data.includes('"reload"'))) loadCalendar();
+    if (e.data.includes('"reload"')) return refresh();
+    if (!run) return render();
+    const { log, ...summary } = run;
+    const i = state.runs.findIndex((r) => r.id === run.id);
+    const isNew = i === -1;
+    if (isNew) state.runs.unshift(summary);
+    else state.runs[i] = summary;
+    state.details.set(run.id, run);
+    if (isNew) select(run.id);
+    else render();
+    if (!running && run.status !== 'running' && run.id === state.selected && log?.length && run.endedAt && Date.now() - new Date(run.endedAt) < 3000) {
+      toast(`Run ${run.id} · ${outcome(run).text}`, run.status !== 'delivered');
+    }
+  };
+}
+
+/* ---------- Schedule ---------- */
+function fillSchedule() {
+  const s = state.schedule;
+  if (!s) return;
+  $('sch-enabled').checked = s.enabled;
+  $('sch-cron').value = s.cron;
+  const preset = [...$('sch-preset').options].find((o) => o.value === s.cron);
+  $('sch-preset').value = preset ? s.cron : 'custom';
+}
+
+$('schedule-toggle').addEventListener('click', () => {
+  const form = $('schedule');
+  form.hidden = !form.hidden;
+  $('schedule-toggle').setAttribute('aria-expanded', String(!form.hidden));
+  if (!form.hidden) $('sch-enabled').focus();
+});
+$('sch-preset').addEventListener('change', (e) => {
+  if (e.target.value !== 'custom') $('sch-cron').value = e.target.value;
+  else $('sch-cron').focus();
+});
+$('sch-cron').addEventListener('input', (e) => {
+  const preset = [...$('sch-preset').options].find((o) => o.value === e.target.value.trim());
+  $('sch-preset').value = preset ? preset.value : 'custom';
+});
+$('schedule').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const msg = $('sch-msg');
+  msg.className = 'form-msg';
+  msg.textContent = 'Saving…';
+  try {
+    const out = await api('/api/schedule', {
+      method: 'PUT',
+      body: JSON.stringify({ enabled: $('sch-enabled').checked, cron: $('sch-cron').value }),
+    });
+    state.schedule = out.schedule;
+    state.nextRun = out.nextRun;
+    msg.textContent = out.schedule.enabled ? 'Saved.' : 'Saved. Schedule is off.';
+    render();
+  } catch (err) {
+    msg.className = 'form-msg bad';
+    msg.textContent = err.message;
+  }
+});
+
+/* ---------- Views ---------- */
+function setView(view) {
+  document.body.dataset.view = view;
+  $('calendar-view').hidden = view !== 'calendar';
+  for (const t of document.querySelectorAll('.view-tab')) t.setAttribute('aria-pressed', String(t.dataset.view === view));
+  if (view === 'calendar') loadCalendar();
+  history.replaceState(null, '', view === 'calendar' ? '#calendar' : '#');
+}
+for (const t of document.querySelectorAll('.view-tab')) t.addEventListener('click', () => setView(t.dataset.view));
+
+/* ---------- Clock calendar ---------- */
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const ymd = (d) => d.toISOString().slice(0, 10);
+const addDays = (date, n) => {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return ymd(d);
+};
+const dow = (date) => new Date(`${date}T00:00:00Z`).getUTCDay();
+const fmt12 = (hhmm) => {
+  const [h, m] = hhmm.split(':').map(Number);
+  return `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')}${h < 12 ? ' AM' : ' PM'}`;
+};
+const toMin = (hhmm) => hhmm.split(':').map(Number).reduce((h, m) => h * 60 + m);
+const ago = (iso) => {
+  const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  if (m < 2) return 'just now';
+  if (m < 90) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  return h < 36 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
+};
+let cal = null;
+
+async function loadCalendar() {
+  try {
+    cal = await api('/api/calendar');
+    renderCalendar();
+  } catch (err) {
+    toast(`Calendar: ${err.message}`, true);
+  }
+}
+
+function chipFor(date, which, day) {
+  const label = which === 'in' ? 'In' : 'Out';
+  const time = fmt12(cal.times[which]);
+  const short = time.replace(/ [AP]M$/, ''); // In is morning, Out is afternoon; keep the switch compact
+  const r = day.results?.[which];
+  const isToday = date === cal.today;
+  const past = date < cal.today || (isToday && cal.nowMinutes > toMin(cal.times[which]) + cal.graceMinutes);
+  if (r) {
+    // A failure before anything was pressed is tried again inside the grace period.
+    const retrying = r.status === 'failed' && r.retryAt && !past;
+    const retryAt = retrying ? fmtRetry.format(new Date(r.retryAt)).replace(/ [AP]M$/, '') : '';
+    const map = {
+      running: ['running', `${label} · running`],
+      delivered: r.mode === 'live' ? ['done', label] : ['rehearsed', label],
+      failed: retrying ? ['failed', 'Retry'] : ['failed', label],
+    };
+    const [cls, text] = map[r.status] || ['failed', `${label} ?`];
+    const why = r.error ? `${r.attempt > 1 ? `Attempt ${r.attempt}: ` : ''}${r.error}${retrying ? ` · Nothing pressed; trying again at ${fmtRetry.format(new Date(r.retryAt))}` : ''}` : '';
+    const title = ` title="${esc(why || `Run ${r.runId ?? ''} · ${r.mode === 'live' ? 'Live' : 'Dry run'}`)}"`;
+    const mark = cls === 'done' ? icon('check') : cls === 'failed' && !retrying ? icon('x') : '';
+    // Same shape as an open chip: what, then when ("Retry 6:52"). Its column says which action.
+    const when = retrying ? `<span class="t">${retryAt}</span>` : '';
+    return `<button class="chip ${cls}" type="button" disabled${title} ${retrying ? ` aria-label="${esc(`Clock-${which} ${date}: failed, retrying at ${fmtRetry.format(new Date(r.retryAt))}`)}"` : ''}>${mark}<span>${text}</span>${when}</button>`;
+  }
+  const on = Boolean(day[which]);
+  return `<button class="chip" type="button" data-date="${date}" data-which="${which}" aria-pressed="${on}" ${past ? 'disabled' : ''}
+    aria-label="Clock-${which} ${date} ${time}">
+    <span>${label}</span><span class="t">${short}</span></button>`;
+}
+
+function renderCalendar() {
+  if (!cal) return;
+  const first = cal.dates[0];
+  const last = cal.dates.at(-1);
+  const start = addDays(first, -dow(first)); // Sunday on or before today
+  const end = addDays(last, 6 - dow(last)); // Saturday on or after the last day
+  const holidaysOn = (date) => cal.holidays.filter((h) => h.date === date);
+  const cells = [];
+  for (let d = start; d <= end; d = addDays(d, 1)) {
+    const inWindow = d >= first && d <= last;
+    const day = cal.days[d] || { in: false, out: false, results: {} };
+    const hols = holidaysOn(d);
+    const [, m, dd] = d.split('-');
+    const cls = ['day', inWindow ? '' : 'outside', dow(d) % 6 === 0 ? 'weekend' : '', d === cal.today ? 'today' : '', d < cal.today ? 'past' : '']
+      .filter(Boolean)
+      .join(' ');
+    cells.push(`<li class="${cls}">
+      <div class="day-head"><span class="day-code">${MONTHS[Number(m) - 1]} ${dd}</span><span class="day-dow">${d === cal.today ? 'Today' : DOW[dow(d)]}</span></div>
+      <ul class="day-hols">${hols
+        .map((h) => `<li title="${esc(h.type)}"><span class="hol-tag ${h.country.toLowerCase()}">${esc(h.country)}</span><span class="name">${esc(h.name)}</span></li>`)
+        .join('')}</ul>
+      ${inWindow ? `<div class="day-actions">${chipFor(d, 'in', day)}${chipFor(d, 'out', day)}</div>` : ''}
+    </li>`);
+  }
+  $('cal-grid').innerHTML = cells.join('');
+
+  const n = cal.next;
+  $('cal-next').className = 'outcome';
+  $('cal-next').textContent = n
+    ? `Next · ${n.which === 'in' ? 'Clock-in' : 'Clock-out'} · ${n.date === cal.today ? 'Today' : `${DOW[dow(n.date)]} ${Number(n.date.slice(8))} ${MONTHS[Number(n.date.slice(5, 7)) - 1]}`}, ${fmt12(n.time)}`
+    : 'Nothing scheduled';
+  setModeTag($('cal-mode'), cal.live);
+  const w = cal.nextWeek;
+  const wk = `${Number(w.start.slice(8))} ${MONTHS[Number(w.start.slice(5, 7)) - 1]}`;
+  const confirm = $('cal-confirm');
+  confirm.disabled = w.reviewed;
+  confirm.classList.toggle('confirmed', w.reviewed);
+  confirm.innerHTML = w.reviewed ? `${icon('check')}<span>Week of ${wk} confirmed</span>` : `<span>Confirm week of ${wk}</span>`;
+  if (document.activeElement?.id !== 'cal-in') $('cal-in').value = cal.times.in;
+  if (document.activeElement?.id !== 'cal-out') $('cal-out').value = cal.times.out;
+  const years = cal.holidayYears.join(', ');
+  const crossesYear = cal.dates.at(-1).slice(0, 4) !== cal.dates[0].slice(0, 4) && !cal.holidayYears.includes(cal.dates.at(-1).slice(0, 4));
+  $('cal-hol-meta').textContent = cal.holidaysFetchedAt
+    ? `Holidays ${years} · Updated ${ago(cal.holidaysFetchedAt)}${crossesYear ? ` · ${cal.dates.at(-1).slice(0, 4)} not yet published` : ''}`
+    : 'Holidays not loaded';
+  $('cal-hol-meta').title = 'From MyEmapta Knowledge Center. Updates every Monday at 12:00 PM.';
+}
+
+$('cal-grid').addEventListener('click', async (e) => {
+  const chip = e.target.closest('.chip[data-date]');
+  if (!chip || chip.disabled) return;
+  const on = chip.getAttribute('aria-pressed') !== 'true';
+  chip.setAttribute('aria-pressed', String(on));
+  try {
+    cal = await api(`/api/calendar/days/${chip.dataset.date}`, { method: 'PUT', body: JSON.stringify({ [chip.dataset.which]: on }) });
+    renderCalendar();
+  } catch (err) {
+    chip.setAttribute('aria-pressed', String(!on));
+    toast(err.message, true);
+  }
+});
+
+$('cal-confirm').addEventListener('click', async () => {
+  try {
+    cal = await api('/api/calendar/confirm-week', { method: 'POST' });
+    renderCalendar();
+    toast('Week confirmed');
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$('cal-weekdays').addEventListener('click', async () => {
+  try {
+    cal = await api('/api/calendar/preset', { method: 'POST', body: JSON.stringify({ preset: 'weekdays' }) });
+    renderCalendar();
+    toast('Weekdays selected');
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$('cal-clear').addEventListener('click', async () => {
+  if (!window.confirm('Clear all scheduled clock-ins and clock-outs?')) return;
+  try {
+    cal = await api('/api/calendar/preset', { method: 'POST', body: JSON.stringify({ preset: 'clear' }) });
+    renderCalendar();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$('cal-times').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const msg = $('cal-times-msg');
+  msg.className = 'form-msg';
+  try {
+    cal = await api('/api/calendar/times', { method: 'PUT', body: JSON.stringify({ in: $('cal-in').value, out: $('cal-out').value }) });
+    renderCalendar();
+    msg.textContent = 'Saved.';
+  } catch (err) {
+    msg.className = 'form-msg bad';
+    msg.textContent = err.message;
+  }
+});
+
+$('cal-hol-refresh').addEventListener('click', async () => {
+  try {
+    await api('/api/holidays/refresh', { method: 'POST' });
+    toast('Updating holidays…');
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+/* ---------- History ---------- */
+function forget(ids) {
+  const gone = new Set(ids);
+  state.runs = state.runs.filter((r) => !gone.has(r.id));
+  for (const id of gone) state.details.delete(id);
+  if (gone.has(state.selected)) select(state.runs[0]?.id ?? null);
+  else render();
+}
+
+$('delete-run').addEventListener('click', async () => {
+  const id = state.selected;
+  if (id == null || !window.confirm(`Delete run ${id}?`)) return;
+  try {
+    await api(`/api/runs/${id}`, { method: 'DELETE' });
+    forget([id]);
+    toast(`Run ${id} deleted`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$('clear-runs').addEventListener('click', async () => {
+  const n = state.runs.filter((r) => r.status !== 'running').length;
+  if (!n || !window.confirm(`Delete all ${n} runs? This can't be undone.`)) return;
+  try {
+    const out = await api('/api/runs', { method: 'DELETE' });
+    forget(state.runs.filter((r) => r.status !== 'running').map((r) => r.id));
+    toast(`${out.deleted} runs deleted`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+/* ---------- My Shift ---------- */
+/** LIVE: clock actions press the real button. DRY RUN: they never do (ALLOW_CLOCK_ACTIONS not set). */
+function setModeTag(el, live) {
+  el.className = `mode-tag${live ? ' live' : ''}`;
+  el.textContent = live ? 'Live' : 'Dry run';
+  el.title = live
+    ? 'Clock actions press the real button on MyEmapta.'
+    : 'Clock actions find the button but never press it. Set ALLOW_CLOCK_ACTIONS=yes to go live.';
+}
+
+function renderShiftBar() {
+  $('shift-live').hidden = !state.unlocked;
+  setModeTag($('shift-mode'), state.unlocked);
+  for (const b of document.querySelectorAll('.shift-bar [data-action]')) b.disabled = state.running;
+}
+
+document.querySelector('.shift-bar').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-action]');
+  if (!btn || btn.disabled) return;
+  const action = btn.dataset.action;
+  const live = btn.hasAttribute('data-live');
+  if (live && !window.confirm(`${action === 'clock-in' ? 'Clock in' : 'Clock out'} on MyEmapta now?`)) return;
+  try {
+    await api('/api/run', { method: 'POST', body: JSON.stringify({ action, live }) });
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+/* ---------- Actions ---------- */
+$('run-now').addEventListener('click', async () => {
+  $('run-now').disabled = true;
+  try {
+    await api('/api/run', { method: 'POST' });
+  } catch (err) {
+    toast(err.message, true);
+    $('run-now').disabled = state.running;
+  }
+});
+
+$('reset-session').addEventListener('click', async () => {
+  try {
+    await api('/api/session/reset', { method: 'POST' });
+    toast('Session reset');
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$('setup').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-test]');
+  if (!btn) return;
+  btn.disabled = true;
+  btn.textContent = 'Testing…';
+  try {
+    const out = await api(`/api/test/${btn.dataset.test}`, { method: 'POST' });
+    toast(btn.dataset.test === 'imap' ? `Mailbox connected · ${out.messages} messages` : 'Test notification sent');
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Test';
+  }
+});
+
+$('runs').addEventListener('click', (e) => {
+  const item = e.target.closest('[data-id]');
+  if (item) select(Number(item.dataset.id));
+});
+
+$('strip').addEventListener('click', (e) => {
+  const t = e.target.closest('[data-frame]');
+  if (!t) return;
+  state.frameOverride = state.frameOverride === t.dataset.frame ? null : t.dataset.frame;
+  const run = state.runs.find((r) => r.id === state.selected);
+  renderFrame(run);
+  renderStrip(run);
+});
+
+$('frame-cap').addEventListener('click', (e) => {
+  if (!e.target.closest('[data-back]')) return;
+  state.frameOverride = null;
+  const run = state.runs.find((r) => r.id === state.selected);
+  renderFrame(run);
+  renderStrip(run);
+});
+
+// Keep elapsed timers honest while a run is live.
+setInterval(() => {
+  if (!state.running) return;
+  const run = state.runs.find((r) => r.id === state.selected);
+  if (run?.status === 'running') {
+    renderHeader(run);
+    renderStrip(run);
+    if (!state.frameOverride) renderFrame(run);
+  }
+}, 1000);
+
+if (location.hash === '#calendar') setView('calendar');
+load().then(listen).catch((err) => toast(`Server unavailable · ${err.message}`, true));

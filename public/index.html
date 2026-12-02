@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Emapta Time Manager</title>
+  <link rel="preload" href="fonts/archivo-narrow-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-play" viewBox="0 0 16 16"><path d="M4.5 3.2v9.6L12.6 8z" fill="currentColor"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.6V8l2.4 1.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+      <symbol id="i-check" viewBox="0 0 16 16"><path d="M3.2 8.4l3 3 6.6-6.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-x" viewBox="0 0 16 16"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+      <symbol id="i-dash" viewBox="0 0 16 16"><path d="M4 8h8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    </defs>
+  </svg>
+
+  <aside class="rail" aria-label="Runs">
+    <div class="rail-head">
+      <span class="edge">Emapta Time Manager</span>
+      <div class="runs-head">
+        <h2 class="runs-label">Runs</h2>
+        <button class="rail-btn small" id="clear-runs" type="button" title="Delete all runs and their screenshots">Clear</button>
+      </div>
+    </div>
+    <nav class="runs" id="runs" aria-label="Run history"></nav>
+    <section class="setup" aria-labelledby="setup-h">
+      <h2 id="setup-h" class="edge">Connections</h2>
+      <ul id="setup"></ul>
+      <button class="rail-btn" id="reset-session" type="button" title="Sign out of MyEmapta. The next run signs in again with a new 2FA code.">Reset session</button>
+    </section>
+  </aside>
+
+  <main class="sheet">
+    <nav class="views" aria-label="View">
+      <button type="button" class="view-tab" data-view="runs" aria-pressed="true">Runs</button>
+      <button type="button" class="view-tab" data-view="calendar" aria-pressed="false">Calendar</button>
+    </nav>
+
+    <section class="calendar-view" id="calendar-view" hidden aria-labelledby="cal-h">
+      <header class="bar">
+        <div class="title">
+          <h1 id="cal-h">Calendar <span class="mode-tag" id="cal-mode"></span></h1>
+          <p class="outcome" id="cal-next"></p>
+        </div>
+        <div class="actions">
+          <button class="btn ghost" type="button" id="cal-confirm" title="Confirm next week as scheduled. Stops the weekly reminders."></button>
+          <button class="btn ghost" type="button" id="cal-weekdays" title="Monday to Friday, skipping Philippine holidays">Weekdays</button>
+          <button class="btn ghost" type="button" id="cal-clear">Clear</button>
+        </div>
+      </header>
+
+      <div class="cal-controls">
+        <form class="cal-times" id="cal-times">
+          <label class="field"><span>Clock-in</span><input type="time" id="cal-in" required></label>
+          <label class="field"><span>Clock-out</span><input type="time" id="cal-out" required></label>
+          <button class="btn ghost" type="submit">Save</button>
+          <span class="form-msg" id="cal-times-msg" role="status"></span>
+        </form>
+        <p class="cal-holidays-meta">
+          <span id="cal-hol-meta"></span>
+          <button class="link-btn" type="button" id="cal-hol-refresh" title="Fetch holidays from MyEmapta now">Refresh</button>
+        </p>
+      </div>
+
+      <div class="cal-weekdays" aria-hidden="true">
+        <span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span>
+      </div>
+      <ol class="cal-grid" id="cal-grid" aria-label="Next 14 days"></ol>
+      <p class="cal-legend">
+        <span class="hol-tag ph">PH</span> Philippine holiday
+        <span class="legend-sep"></span>
+        <span class="hol-tag au">AU</span> Australian holiday
+      </p>
+    </section>
+
+    <header class="bar run-only">
+      <div class="title">
+        <h1 id="run-title">No runs yet</h1>
+        <div class="title-meta">
+          <p id="run-outcome" class="outcome"></p>
+          <button class="link-btn" id="delete-run" type="button" hidden>Delete</button>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn ghost" id="schedule-toggle" type="button" aria-expanded="false" aria-controls="schedule" title="Recurring screenshot (separate from the calendar)">
+          <svg class="ic"><use href="#i-clock"/></svg><span id="next-run">Screenshots off</span>
+        </button>
+        <button class="btn primary" id="run-now" type="button">
+          <svg class="ic"><use href="#i-play"/></svg><span>Screenshot</span>
+        </button>
+      </div>
+    </header>
+
+    <section class="shift-bar run-only" aria-labelledby="shift-h">
+      <h2 id="shift-h" class="edge">My Shift</h2>
+      <div class="shift-group">
+        <button class="btn ghost" type="button" data-action="clock-in" title="Find the Clock-In button and mark it. Nothing is pressed.">Dry-run clock-in</button>
+        <button class="btn ghost" type="button" data-action="clock-out" title="Find the Clock-Out button and mark it. Nothing is pressed.">Dry-run clock-out</button>
+      </div>
+      <span class="mode-tag" id="shift-mode"></span>
+      <div class="shift-group live" id="shift-live" hidden>
+        <button class="btn danger" type="button" data-action="clock-in" data-live>Clock in</button>
+        <button class="btn danger" type="button" data-action="clock-out" data-live>Clock out</button>
+      </div>
+    </section>
+
+    <form class="schedule run-only" id="schedule" hidden>
+      <label class="switch">
+        <input type="checkbox" id="sch-enabled">
+        <span>Run on a schedule</span>
+      </label>
+      <label class="field">
+        <span>When</span>
+        <select id="sch-preset">
+          <option value="0 9 * * 1-5">Weekdays at 9:00</option>
+          <option value="0 9,18 * * 1-5">Weekdays at 9:00 and 18:00</option>
+          <option value="0 9 * * *">Every day at 9:00</option>
+          <option value="custom">Custom cron…</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>Cron</span>
+        <input id="sch-cron" spellcheck="false" autocomplete="off" inputmode="text">
+      </label>
+      <div class="field">
+        <span>Time zone</span>
+        <span class="field-static" title="Schedules always run on Philippine time, whatever the server's own time zone is">Philippine time (UTC+8)</span>
+      </div>
+      <button class="btn primary" type="submit">Save schedule</button>
+      <p class="form-msg" id="sch-msg" role="status"></p>
+    </form>
+
+    <section class="frame-wrap run-only" aria-live="polite">
+      <figure class="frame" id="frame">
+        <div class="frame-media" id="frame-media"></div>
+        <figcaption id="frame-cap"></figcaption>
+      </figure>
+    </section>
+
+    <section class="strip-wrap run-only" aria-labelledby="strip-h">
+      <h2 id="strip-h" class="visually-hidden">Steps of this run</h2>
+      <ol class="strip" id="strip"></ol>
+    </section>
+
+    <details class="log run-only" id="log-wrap">
+      <summary>Run log</summary>
+      <ol id="log"></ol>
+    </details>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="app.js" type="module"></script>
+</body>
+</html>

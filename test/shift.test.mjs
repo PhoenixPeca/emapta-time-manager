@@ -1,0 +1,265 @@
+// Offline safety tests for clock actions. No browser, no network: a fake page records clicks.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseShiftLabel, planShiftAction, runShiftAction } from '../src/shift.js';
+
+const CARD_IN = 'My Shift Holiday Bonifacio Day IN: 7:31 AM OUT: --';
+const CARD_DONE = 'My Shift Regular IN: 6:45 AM OUT: 4:05 PM';
+const CARD_EMPTY = 'My Shift Regular IN: -- OUT: --';
+const OUT_BTN = { text: 'Clock-Out to end your shift', x: 997, y: 252, w: 403, h: 52 };
+const IN_BTN = { text: 'Clock-In to start your shift', x: 997, y: 252, w: 403, h: 52 };
+
+/** A fake dashboard page. `clicks` counts every attempt to click a card button. */
+function fakePage(card, buttons) {
+  const page = {
+    clicks: 0,
+    marked: 0,
+    async evaluate(fn, arg) {
+      const src = fn.toString();
+      if (arg?.cmd === 'press') {
+        page.clicks += 1;
+        return { ok: true, text: buttons[0]?.text };
+      }
+      if (src.includes('__rehearsal_mark') && src.includes('createElement')) {
+        page.marked += 1;
+        return undefined;
+      }
+      if (arg?.cmd === 'shift') return { card, buttons };
+      return null;
+    },
+    async screenshot() {
+      return Buffer.from('png');
+    },
+  };
+  return page;
+}
+
+const note = () => {};
+
+test('parses the My Shift card', () => {
+  assert.deepEqual(parseShiftLabel(CARD_IN), { clockIn: '7:31 AM', clockOut: null, found: true });
+  assert.deepEqual(parseShiftLabel(CARD_DONE), { clockIn: '6:45 AM', clockOut: '4:05 PM', found: true });
+  assert.deepEqual(parseShiftLabel(CARD_EMPTY), { clockIn: null, clockOut: null, found: true });
+});
+
+test('plans clock-out only when clocked in and not yet out', () => {
+  const s = (card, buttons) => ({ card, buttons, ...parseShiftLabel(card) });
+  assert.equal(planShiftAction('clock-out', s(CARD_IN, [OUT_BTN])).kind, 'press');
+  assert.equal(planShiftAction('clock-out', s(CARD_DONE, [])).kind, 'already-done');
+  assert.equal(planShiftAction('clock-out', s(CARD_EMPTY, [IN_BTN])).kind, 'blocked');
+  assert.equal(planShiftAction('clock-out', s(CARD_IN, [IN_BTN])).kind, 'blocked');
+  assert.equal(planShiftAction('clock-out', { card: null, buttons: [] }).kind, 'blocked');
+});
+
+test('plans clock-in only when not clocked in', () => {
+  const s = (card, buttons) => ({ card, buttons, ...parseShiftLabel(card) });
+  assert.equal(planShiftAction('clock-in', s(CARD_EMPTY, [IN_BTN])).kind, 'press');
+  assert.equal(planShiftAction('clock-in', s(CARD_IN, [OUT_BTN])).kind, 'already-done');
+  assert.equal(planShiftAction('clock-in', s(CARD_EMPTY, [OUT_BTN])).kind, 'blocked');
+});
+
+test('a rehearsal never clicks, even with the env lock open', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  const page = fakePage(CARD_IN, [OUT_BTN]);
+  const res = await runShiftAction(page, 'clock-out', { live: false, note });
+  assert.equal(res.outcome, 'rehearsed');
+  assert.equal(res.clicked, false);
+  assert.equal(page.clicks, 0);
+  assert.equal(page.marked, 1);
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+});
+
+test('live mode refuses to click without ALLOW_CLOCK_ACTIONS=yes', async () => {
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+  const page = fakePage(CARD_IN, [OUT_BTN]);
+  await assert.rejects(runShiftAction(page, 'clock-out', { live: true, note }), /Refusing to click/);
+  assert.equal(page.clicks, 0);
+});
+
+test('already clocked out: live mode does not click', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  const page = fakePage(CARD_DONE, []);
+  const res = await runShiftAction(page, 'clock-out', { live: true, note });
+  assert.equal(res.outcome, 'already-done');
+  assert.equal(page.clicks, 0);
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+});
+
+test('wrong button for the action: blocked, no click', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  const page = fakePage(CARD_EMPTY, [IN_BTN]);
+  await assert.rejects(runShiftAction(page, 'clock-out', { live: true, note }), /not possible/);
+  assert.equal(page.clicks, 0);
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+});
+
+test('a live run is refused before it starts when the env lock is closed', async () => {
+  // Hermetic: .env may hold ALLOW_CLOCK_ACTIONS=yes and real credentials. Values set here win over
+  // .env (dotenv never overrides), so this can never start a real run, let alone press anything.
+  process.env.ALLOW_CLOCK_ACTIONS = 'no';
+  process.env.EMAPTA_USERNAME = '';
+  process.env.EMAPTA_PASSWORD = '';
+  process.env.IMAP_HOST = '';
+  const { startRun } = await import('../src/runner.js');
+  assert.throws(() => startRun('test', { action: 'clock-out', live: true, notify: false }), /locked/i);
+});
+
+test('which failures are retried', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'no';
+  process.env.EMAPTA_USERNAME = '';
+  const { isRetryable } = await import('../src/runner.js');
+  const e = (message, extra = {}) => Object.assign(new Error(message), extra);
+  // Retried: flaky API, timeouts, missing code email, a code Emapta did not take.
+  assert.equal(isRetryable(e('Emapta could not load the dashboard data ("Some data failed to load")', { retryable: true })), true);
+  assert.equal(isRetryable(e('Login did not finish within 240s')), true);
+  assert.equal(isRetryable(e('No code email arrived within 180s')), true);
+  assert.equal(isRetryable(e('Emapta did not accept the 2FA code', { step: 'code' })), true);
+  // Never retried: rejected username/password (could lock the account), config, safety refusals.
+  assert.equal(isRetryable(e('Emapta says: Invalid username or email', { step: 'username' })), false);
+  assert.equal(isRetryable(e('Emapta did not accept the password', { step: 'password' })), false);
+  assert.equal(isRetryable(e('EMAPTA_USERNAME / EMAPTA_PASSWORD are not set')), false);
+  assert.equal(isRetryable(e('Refusing to send: the page is identity.platform.emapta.com')), false);
+});
+
+test('live clock-out waits out Emapta\'s "Clocking Out..." progress dialog and confirms the time', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  // Replays 30 Nov: press, then a button-less progress dialog, then the card shows OUT.
+  let reads = 0;
+  const page = {
+    clicks: 0,
+    async evaluate(fn, arg) {
+      const src = fn.toString();
+      if (arg?.cmd === 'press') { page.clicks += 1; return { ok: true, text: OUT_BTN.text }; }
+      if (arg?.cmd === 'dialog') return page.clicks && reads < 3 ? { text: 'Clocking Out...Please do not reload or exit this page', buttons: [] } : null;
+      if (arg?.cmd === 'shift') {
+        reads += 1;
+        return page.clicks && reads >= 4 ? { card: CARD_DONE.replace('6:45 AM', '7:31 AM').replace('4:05 PM', '4:06 PM'), buttons: [] } : { card: CARD_IN, buttons: [OUT_BTN] };
+      }
+      return null;
+    },
+    async screenshot() { return Buffer.from('png'); },
+  };
+  const notes = [];
+  const res = await runShiftAction(page, 'clock-out', { live: true, note: (m) => notes.push(m) });
+  assert.equal(page.clicks, 1); // pressed once, never answered the progress dialog
+  assert.equal(res.outcome, 'done');
+  assert.match(res.message, /4:06 PM/);
+  assert.ok(notes.some((n) => /Emapta is saving/.test(n)));
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+});
+
+test('reminder notification: emergency priority with a calendar link', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'no';
+  process.env.EMAPTA_USERNAME = '';
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { DATA_DIR } = await import('../src/config.js');
+  const { reminderTick } = await import('../src/scheduler.js');
+  const files = ['clock-plan.json', 'reminders-sent.json'].map((f) => path.join(DATA_DIR, f));
+  const backup = files.map((f) => (fs.existsSync(f) ? fs.readFileSync(f) : null));
+  try {
+    for (const f of files) fs.rmSync(f, { force: true });
+    const sent = [];
+    const fake = async (msg) => { sent.push(msg); return { request: 'test' }; };
+    const fri8pm = new Date('2026-12-04T20:00:00+08:00');
+    await reminderTick(fri8pm, fake);
+    await reminderTick(new Date('2026-12-04T20:01:00+08:00'), fake); // same slot: not again
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].priority, 2);
+    assert.match(sent[0].title, /Update next week's schedule/);
+    assert.match(sent[0].message, /Mon 7 Dec – Sun 13 Dec/);
+    assert.match(sent[0].url, /#calendar$/);
+    await reminderTick(new Date('2026-12-05T08:00:00+08:00'), fake);
+    assert.match(sent[1].title, /2nd reminder/);
+  } finally {
+    files.forEach((f, i) => (backup[i] == null ? fs.rmSync(f, { force: true }) : fs.writeFileSync(f, backup[i])));
+  }
+});
+
+test('after a press, any failure counts as "may have been pressed" so nothing retries it', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  let pressed = false;
+  const page = {
+    async evaluate(fn, arg) {
+      const src = fn.toString();
+      if (arg?.cmd === 'press') { pressed = true; return { ok: true, text: OUT_BTN.text }; }
+      if (pressed) throw new Error('Target page, context or browser has been closed');
+      if (arg?.cmd === 'shift') return { card: CARD_IN, buttons: [OUT_BTN] };
+      return null;
+    },
+    async screenshot() { return Buffer.from('png'); },
+  };
+  await assert.rejects(runShiftAction(page, 'clock-out', { live: true, note }), (e) => e.clicked === true);
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+});
+
+test('a guard refusal before the press is not counted as pressed', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  const page = {
+    async evaluate(fn, arg) {
+      const src = fn.toString();
+      if (arg?.cmd === 'press') return { ok: false, count: 2 };
+      if (arg?.cmd === 'shift') return { card: CARD_IN, buttons: [OUT_BTN] };
+      return null;
+    },
+    async screenshot() { return Buffer.from('png'); },
+  };
+  await assert.rejects(runShiftAction(page, 'clock-out', { live: true, note }), (e) => /found 2/.test(e.message) && !e.clicked);
+  // A stopped run never presses.
+  await assert.rejects(runShiftAction(page, 'clock-out', { live: true, note, aborted: () => true }), (e) => /stopped before pressing/.test(e.message) && !e.clicked);
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+});
+
+test('a run lock left by an earlier process with the same PID does not block runs', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { DATA_DIR } = await import('../src/config.js');
+  const { isRunning } = await import('../src/runner.js');
+  const lock = path.join(DATA_DIR, 'run.lock');
+  const backup = fs.existsSync(lock) ? fs.readFileSync(lock) : null;
+  try {
+    // After a container restart the new server often gets the old PID back.
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, token: 'previous-process', runId: 1, at: Date.now() }));
+    assert.equal(isRunning(), false);
+  } finally {
+    backup == null ? fs.rmSync(lock, { force: true }) : fs.writeFileSync(lock, backup);
+  }
+});
+
+test('after a restart, a cut-off clock action is retried only if it never reached the button', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { DATA_DIR } = await import('../src/config.js');
+  const { reconcileInterrupted } = await import('../src/scheduler.js');
+  const { loadPlan, savePlan } = await import('../src/clockplan.js');
+  const file = path.join(DATA_DIR, 'clock-plan.json');
+  const backup = fs.existsSync(file) ? fs.readFileSync(file) : null;
+  try {
+    const now = new Date('2026-12-01T06:50:00+08:00');
+    const plan = loadPlan();
+    plan.days = {
+      '2026-12-01': {
+        in: true,
+        out: true,
+        results: {
+          // Live, and no run record: it may have pressed. Never repeated.
+          in: { status: 'running', mode: 'live', attempt: 1, runId: null },
+          // A rehearsal clicks nothing; but 16:05 is far away, so the retry time is set now.
+          out: { status: 'running', mode: 'rehearsal', attempt: 1, runId: null },
+        },
+      },
+    };
+    savePlan(plan);
+    const alerts = reconcileInterrupted(now);
+    assert.equal(alerts.length, 2);
+    const after = loadPlan().days['2026-12-01'].results;
+    assert.equal(after.in.status, 'failed');
+    assert.equal(after.in.clicked, null);
+    assert.equal(after.in.retryAt, null);
+    assert.match(alerts[0].message, /will not be repeated/);
+    assert.equal(after.out.clicked, false);
+    assert.equal(after.out.retryable, true);
+  } finally {
+    backup == null ? fs.rmSync(file, { force: true }) : fs.writeFileSync(file, backup);
+  }
+});
