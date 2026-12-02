@@ -14,7 +14,7 @@ services:
     ports:
       # Panel is reachable only from this machine. To reach it from elsewhere, set
       # PANEL_PASSWORD in .env and change this to "4317:4317" (or use an SSH tunnel).
-      - "127.0.0.1:${PANEL_PORT:-4317}:4317"
+      - "${PANEL_PORT:-4317}:4317"
     volumes:
       - emapta-data:/app/data
     # Chromium needs more shared memory than Docker's 64 MB default.
