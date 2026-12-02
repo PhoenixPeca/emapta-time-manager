@@ -203,7 +203,8 @@ Before pressing, a live run checks the card:
 
 After pressing, it waits up to 45 seconds for proof: the new time on the card, or (when no times are shown and no dialog is open) the card moving on: offering Clock-Out after a clock-in, or saying the shift is completed after a clock-out. A button that only disappears is not proof.
 
-- **Confirmation dialog:** it answers a dialog only if the dialog is clearly about this action. Any other dialog stops the run without an answer.
+- **Saving dialog:** after either press Emapta shows "Clocking In…" or "Clocking Out…" with "Please do not reload or exit this page" (announced by Flutter only as "Alert"). A dialog with no buttons has nothing to answer, so the robot waits it out (up to 2 minutes) without touching or closing the page, unless the dialog reports an error.
+- **Confirmation dialog:** it answers a dialog with buttons only if the dialog is clearly about this action. Any other dialog with buttons stops the run without an answer.
 - **Never presses twice:** if the time never appears, it stops and tells you to check MyEmapta. A scheduled retry is skipped whenever the button was pressed.
 - **Notifications:** live results and failures go to Pushover at high priority, and failures say whether the button was pressed.
 

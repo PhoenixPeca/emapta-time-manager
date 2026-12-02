@@ -158,7 +158,7 @@ test('dialogs are found by role, in Flutter markup and as a native <dialog>', { 
       <flt-semantics role="button" aria-label="Yes" ${at(760, 440, 100, 40)}></flt-semantics></flt-semantics>`);
   assert.deepEqual(await agent(flutter, 'dialog'), { text: 'Clock out now?', buttons: ['Cancel', 'Yes'] });
   const native = await page(`<dialog open aria-label="Clock out now?" class="m-1"><p>Are you sure?</p><button class="q">Cancel</button><button class="z">Yes</button></dialog>`);
-  assert.deepEqual(await agent(native, 'dialog'), { text: 'Clock out now?', buttons: ['Cancel', 'Yes'] });
+  assert.deepEqual(await agent(native, 'dialog'), { text: 'Clock out now? Are you sure?', buttons: ['Cancel', 'Yes'] });
   await flutter.close();
   await native.close();
 });
@@ -203,4 +203,16 @@ test('clock-in window card (no IN/OUT row, one big button) reads and plans a pre
     if (name === 'labelled') assert.match(shift.summary, /time to start your shift/, name);
     await p.close();
   }
+});
+
+test('Emapta\'s saving dialog, labelled only "Alert", is read with its message', { skip }, async () => {
+  // As on 3 Dec 6:44 AM: a Flutter AlertDialog whose label is "Alert", spinner and text inside.
+  const p = await page(`<flt-semantics role="dialog" aria-label="Alert" ${at(490, 350, 460, 200)}>
+      <flt-semantics ${at(650, 460, 140, 30)}>Clocking In...</flt-semantics>
+      <flt-semantics ${at(570, 500, 300, 30)}>Please do not reload or exit this page</flt-semantics></flt-semantics>`);
+  const d = await agent(p, 'dialog');
+  assert.deepEqual(d.buttons, []);
+  assert.match(d.text, /^Alert Clocking In\.\.\. Please do not reload/);
+  assert.match(d.text, rx.progressDialog);
+  await p.close();
 });

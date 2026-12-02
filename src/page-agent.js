@@ -264,7 +264,26 @@ export function pageAgent(arg) {
         }
       };
       walk(d);
-      return { text: nameOf(d), buttons: inside };
+      // The dialog's label and its content: Flutter may label every dialog just "Alert", with
+      // the real message ("Clocking In... Please do not reload") inside it.
+      const label = nameOf(d);
+      const parts = [];
+      const read = (n) => {
+        for (const c of n.childNodes) {
+          if (c.nodeType === 3) {
+            if (c.textContent.trim()) parts.push(c.textContent.trim());
+          } else if (c.nodeType === 1 && !SKIP.has(c.tagName) && rendered(c) && !isButton(c)) {
+            const al = c.getAttribute('aria-label');
+            if (al && al.trim()) parts.push(al.trim());
+            else read(c);
+            if (c.shadowRoot) read(c.shadowRoot);
+          }
+        }
+      };
+      read(d);
+      const content = clean(parts.join(' '));
+      const text = !content || label === content || label.includes(content) ? label : content.includes(label) ? content : `${label} ${content}`;
+      return { text, buttons: inside };
     }
 
     case 'press': {

@@ -319,3 +319,102 @@ test('live clock-in in the window: confirmed when the card flips to Clock-Out, n
   assert.ok(reads > 3, 'did not call it done while the dialog hid the card');
   delete process.env.ALLOW_CLOCK_ACTIONS;
 });
+
+test('live clock-in waits out a buttonless dialog announced only as "Alert" (3 Dec 6:44 AM)', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  let polls = 0;
+  const page = {
+    clicks: 0,
+    async evaluate(fn, arg) {
+      if (arg?.cmd === 'press') { page.clicks += 1; return { ok: true, text: IN_BTN.text }; }
+      if (arg?.cmd === 'dialog') return page.clicks && polls <= 4 ? { text: 'Alert', buttons: [] } : null;
+      if (arg?.cmd === 'shift') {
+        if (!page.clicks) return { card: null, summary: WINDOW_IN.summary, buttons: [IN_BTN] };
+        polls += 1;
+        // Behind the dialog the card says "Loading details. Please wait...", then shows the time.
+        return polls <= 4 ? { card: null, summary: 'My Shift Loading details. Please wait...', buttons: [] } : { card: 'My Shift Regular IN: 6:44 AM OUT: --', buttons: [OUT_BTN] };
+      }
+      return null;
+    },
+    async screenshot() { return Buffer.from('png'); },
+  };
+  const notes = [];
+  const res = await runShiftAction(page, 'clock-in', { live: true, note: (m) => notes.push(m) });
+  assert.equal(page.clicks, 1); // never pressed or answered anything else
+  assert.equal(res.outcome, 'done');
+  assert.match(res.message, /Clocked in at 6:44 AM/);
+  assert.ok(notes.some((n) => /nothing to answer/.test(n)));
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+});
+
+test('a buttonless dialog that reports an error stops the run as "may have been pressed"', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  const page = {
+    clicks: 0,
+    async evaluate(fn, arg) {
+      if (arg?.cmd === 'press') { page.clicks += 1; return { ok: true, text: IN_BTN.text }; }
+      if (arg?.cmd === 'dialog') return page.clicks ? { text: 'Alert Something went wrong. Please try again', buttons: [] } : null;
+      if (arg?.cmd === 'shift') return page.clicks ? { card: null, summary: null, buttons: [] } : { card: null, summary: WINDOW_IN.summary, buttons: [IN_BTN] };
+      return null;
+    },
+    async screenshot() { return Buffer.from('png'); },
+  };
+  await assert.rejects(runShiftAction(page, 'clock-in', { live: true, note }), (e) => e.clicked === true && /Something went wrong/.test(e.message));
+  assert.equal(page.clicks, 1);
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+});
+
+test('live clock-out in the window waits out the "Alert" saving dialog and confirms the OUT time', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  let polls = 0;
+  const page = {
+    clicks: 0,
+    async evaluate(fn, arg) {
+      if (arg?.cmd === 'press') { page.clicks += 1; return { ok: true, text: OUT_BTN.text }; }
+      if (arg?.cmd === 'dialog') return page.clicks && polls <= 4 ? { text: 'Alert', buttons: [] } : null;
+      if (arg?.cmd === 'shift') {
+        if (!page.clicks) return { card: null, summary: WINDOW_OUT.summary, buttons: [OUT_BTN] };
+        polls += 1;
+        // Behind the dialog the card is loading; then it shows the completed shift (as seen on 2 Dec).
+        return polls <= 4
+          ? { card: null, summary: 'My Shift Loading details. Please wait...', buttons: [] }
+          : { card: 'My Shift Timebound: 7:00 AM - 4:00 PM Shift Completed IN: 6:45 AM OUT: 4:01 PM', buttons: [] };
+      }
+      return null;
+    },
+    async screenshot() { return Buffer.from('png'); },
+  };
+  const notes = [];
+  const res = await runShiftAction(page, 'clock-out', { live: true, note: (m) => notes.push(m) });
+  assert.equal(page.clicks, 1);
+  assert.equal(res.outcome, 'done');
+  assert.match(res.message, /Clocked out at 4:01 PM/);
+  assert.ok(notes.some((n) => /nothing to answer/.test(n)));
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+});
+
+test('clock-out confirmed by "Shift Completed" alone when the card shows no times', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  let polls = 0;
+  const page = {
+    clicks: 0,
+    async evaluate(fn, arg) {
+      if (arg?.cmd === 'press') { page.clicks += 1; return { ok: true, text: OUT_BTN.text }; }
+      if (arg?.cmd === 'dialog') return page.clicks && polls <= 2 ? { text: 'Alert', buttons: [] } : null;
+      if (arg?.cmd === 'shift') {
+        if (!page.clicks) return { card: null, summary: WINDOW_OUT.summary, buttons: [OUT_BTN] };
+        polls += 1;
+        // While the dialog is up the Clock-Out button is hidden: that alone must not count.
+        return polls <= 2 ? { card: null, summary: 'My Shift', buttons: [] } : { card: null, summary: 'My Shift Shift Completed', buttons: [] };
+      }
+      return null;
+    },
+    async screenshot() { return Buffer.from('png'); },
+  };
+  const res = await runShiftAction(page, 'clock-out', { live: true, note });
+  assert.equal(page.clicks, 1);
+  assert.equal(res.outcome, 'done');
+  assert.match(res.message, /shift completed/);
+  assert.ok(polls > 2, 'not called done while the dialog was up');
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+});

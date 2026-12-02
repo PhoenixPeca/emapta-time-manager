@@ -179,7 +179,12 @@ async function pressAndConfirm(page, action, spec, { live, note }) {
   note(`LIVE: pressed "${pressed}"`);
   let confirmedDialog = false;
   let sawProgress = false;
-  const until = Date.now() + 45000;
+  let sawWaiting = '';
+  // 45 s for proof; while Emapta shows a dialog with nothing to answer (its "Clocking In...
+  // Please do not reload or exit this page" screen), up to 2 minutes. The browser is never
+  // closed while that screen is up unless this limit runs out.
+  const started = Date.now();
+  let until = started + 45000;
   const other = action === 'clock-in' ? ACTIONS['clock-out'].button : ACTIONS['clock-in'].button;
   while (Date.now() < until) {
     await sleep(700);
@@ -201,14 +206,22 @@ async function pressAndConfirm(page, action, spec, { live, note }) {
       note(message);
       return { outcome: 'done', message, image: await page.screenshot({ type: 'png' }), clicked: true, shift: now };
     }
-    if (!confirmedDialog) {
-      // Emapta shows a progress dialog with no buttons ("Clocking Out... Please do not reload or
-      // exit this page") while it saves. That is not a question: wait it out, touch nothing.
-      if (dialog && !dialog.buttons.filter(Boolean).length && rx.progressDialog.test(dialog.text)) {
-        if (!sawProgress) note(`Emapta is saving: "${dialog.text.slice(0, 100)}"; waiting`);
-        sawProgress = true;
-        continue;
+    // A dialog with no buttons has nothing to answer: Emapta's saving screen ("Clocking In...
+    // Please do not reload or exit this page", which Flutter may announce only as "Alert").
+    // Wait it out and touch nothing, unless it plainly reports an error.
+    if (dialog && !dialog.buttons.filter(Boolean).length) {
+      if (rx.loginError.test(dialog.text) || rx.loadFailed.test(dialog.text)) {
+        throw Object.assign(new Error(`After the press Emapta showed: "${dialog.text.slice(0, 160)}". Check MyEmapta before trying again; the robot will not press twice.`), { clicked: true });
       }
+      if (sawWaiting !== dialog.text) {
+        note(rx.progressDialog.test(dialog.text) ? `Emapta is saving: "${dialog.text.slice(0, 100)}"; waiting` : `Emapta shows "${dialog.text.slice(0, 100)}" (nothing to answer); waiting`);
+        sawWaiting = dialog.text;
+      }
+      sawProgress = true;
+      until = Math.max(until, Math.min(started + 120000, Date.now() + 15000));
+      continue;
+    }
+    if (!confirmedDialog) {
       if (dialog) {
         note(`Emapta asked: "${dialog.text.slice(0, 160)}" · buttons: ${dialog.buttons.join(' | ')}`);
         const aboutThis = spec.button.test(dialog.text) || rx.dialogAboutShift.test(dialog.text);
@@ -225,7 +238,7 @@ async function pressAndConfirm(page, action, spec, { live, note }) {
     }
   }
   throw Object.assign(
-    new Error(`Pressed "${pressed}" but the card did not show a ${spec.verb} time within 45s. Check MyEmapta before trying again; the robot will not press twice.`),
+    new Error(`Pressed "${pressed}" but the card did not show a ${spec.verb} time within ${Math.round((until - started) / 1000)}s${sawProgress ? ' (Emapta was still saving)' : ''}. Check MyEmapta before trying again; the robot will not press twice.`),
     { clicked: true },
   );
 }
