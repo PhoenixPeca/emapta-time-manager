@@ -43,7 +43,7 @@ field.addEventListener('input', () => {
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (submit.disabled) return;
-  if (!field.value) return fail('Enter the panel password.');
+  if (!field.value) return fail('Enter your password.');
   submit.disabled = true;
   submit.textContent = 'Signing in…';
   msg.textContent = '';
@@ -66,6 +66,6 @@ form.addEventListener('submit', async (e) => {
   } catch {
     submit.disabled = false;
     submit.textContent = 'Sign in';
-    fail("Can't reach the panel. Check that the server is running.");
+    fail("Can't reach the server. Try again.");
   }
 });

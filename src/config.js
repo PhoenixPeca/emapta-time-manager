@@ -29,6 +29,9 @@ export const config = {
   host: env.HOST || '127.0.0.1',
   // Optional: puts the panel behind a sign-in page (src/panel-auth.js).
   panelPassword: env.PANEL_PASSWORD || '',
+  // Behind a reverse proxy (HTTPS), how many proxy hops to trust for the client address and
+  // protocol: usually 1. Leave unset when the app is reached directly, or the headers are spoofable.
+  trustProxy: /^\d+$/.test(env.TRUST_PROXY || '') ? Number(env.TRUST_PROXY) : 0,
   emapta: {
     url: env.EMAPTA_URL || 'https://hcm.my.emapta.com/#/dashboard',
     username: env.EMAPTA_USERNAME || '',

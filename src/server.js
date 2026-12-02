@@ -27,25 +27,23 @@ process.on('uncaughtException', (e) => {
 
 const app = express();
 app.disable('x-powered-by');
+if (config.trustProxy) app.set('trust proxy', config.trustProxy);
+// Behind a proxy, a request is "secure" only by the proxy's word (trusted hops only).
+const isHttps = (req) => (config.trustProxy ? req.secure : false);
 
 // Healthy means the scheduler loop is ticking: a stuck loop would silently skip clock actions.
-// Healthy means the app can do its job: the scheduler loop is ticking (a stuck loop would
-// silently skip clock actions) and Chrome passes its checks (see health.js). The container's
-// health check (healthcheck.js) restarts the app when this stays unhealthy.
-app.get('/healthz', (_req, res) => {
-  const health = schedulerHealth();
-  const h = healthStatus();
-  const ok = health.ticking && h.browserOk;
-  res.status(ok ? 200 : 503).json({ ok, running: isRunning(), ...health, ...h });
-});
 
 // Security headers. The panel can press a real clock-in button, so it must never be framed by
 // another site (clickjacking), and it loads nothing from elsewhere.
-app.use((_req, res, next) => {
+app.use((req, res, next) => {
+  if (isHttps(req)) res.set('Strict-Transport-Security', 'max-age=31536000');
   res.set({
     'X-Frame-Options': 'DENY',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
+    'Cross-Origin-Opener-Policy': 'same-origin',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
     'Content-Security-Policy':
       "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
   });
@@ -56,16 +54,37 @@ app.use((_req, res, next) => {
 // for a session: pages redirect to /login, API calls get 401 so the panel can send you there.
 const auth = config.panelPassword ? createAuth(config.panelPassword) : null;
 const throttle = createThrottle();
-const OPEN_PATHS = /^\/(login(\.html|\.js)?|app\.css|fonts\/[\w.-]+|favicon\.ico)$/;
+// Across all addresses too, so guessing from many addresses at once is slowed as well.
+const globalThrottle = createThrottle({ free: 20, baseMs: 60000 });
+// What a visitor can load without signing in: the sign-in page alone. It names nothing.
+const OPEN_PATHS = /^\/(login(\.html|\.js|\.css)?|favicon\.ico)$/;
 const signedIn = (req) => Boolean(auth?.verify(readCookie(req.headers.cookie, COOKIE)));
-const cookieFlags = (req) => `Path=/; HttpOnly; SameSite=Strict${req.secure || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''}`;
+const cookieFlags = (req) => `Path=/; HttpOnly; SameSite=Strict${isHttps(req) ? '; Secure' : ''}`;
+// Healthy means the app can do its job: the scheduler loop is ticking (a stuck loop would
+// silently skip clock actions) and Chrome passes its checks (see health.js). The container's
+// health check (healthcheck.js) restarts the app when this stays unhealthy.
+// Details (versions, disk, times) only for the container's own check (loopback) or a signed-in
+// browser; anyone else gets just { ok }, enough for an uptime monitor.
+const LOOPBACK = /^(::ffff:)?127\.|^::1$/;
+app.get('/healthz', (req, res) => {
+  const health = schedulerHealth();
+  const h = healthStatus();
+  const ok = health.ticking && h.browserOk;
+  res.set('Cache-Control', 'no-store');
+  // A request through a proxy on this machine also arrives from loopback; the proxy's
+  // forwarding header gives it away, so it gets the public answer.
+  const local = LOOPBACK.test(req.socket.remoteAddress || '') && !req.headers['x-forwarded-for'] && !req.headers.forwarded;
+  const detail = local || !auth || signedIn(req);
+  res.status(ok ? 200 : 503).json(detail ? { ok, running: isRunning(), ...health, ...h } : { ok });
+});
+
 if (auth) {
   app.use((req, res, next) => {
     if (OPEN_PATHS.test(req.path) || (req.path === '/api/login' && req.method === 'POST')) return next();
     if (signedIn(req)) return next();
     res.set('Cache-Control', 'no-store');
-    if (req.path.startsWith('/api/') || req.path.startsWith('/shots/')) return res.status(401).json({ error: 'Sign in to use the panel', signIn: true });
-    if (req.method !== 'GET' && req.method !== 'HEAD') return res.status(401).send('Sign in to use the panel');
+    if (req.path.startsWith('/api/') || req.path.startsWith('/shots/')) return res.status(401).json({ error: 'Sign in required', signIn: true });
+    if (req.method !== 'GET' && req.method !== 'HEAD') return res.status(401).send('Sign in required');
     res.redirect(302, `/login?next=${encodeURIComponent(req.originalUrl)}`);
   });
 }
@@ -109,15 +128,17 @@ app.get('/login', (req, res) => {
 app.post('/api/login', async (req, res) => {
   if (!auth) return res.json({ ok: true, next: '/' });
   const ip = req.ip || req.socket.remoteAddress || '?';
-  const wait = throttle.wait(ip);
-  if (wait) return res.status(429).json({ error: `Too many wrong passwords. Try again in ${wait < 60 ? `${wait} s` : `${Math.ceil(wait / 60)} min`}.`, wait });
+  const wait = Math.max(throttle.wait(ip), globalThrottle.wait('*'));
+  if (wait) return res.status(429).json({ error: `Too many attempts. Try again in ${wait < 60 ? `${wait} s` : `${Math.ceil(wait / 60)} min`}.`, wait });
   if (!auth.checkPassword(req.body?.password)) {
     throttle.fail(ip);
+    globalThrottle.fail('*');
     await new Promise((r) => setTimeout(r, 400)); // every wrong guess costs time
     console.warn(`Panel sign-in refused (wrong password) from ${ip}`);
-    return res.status(401).json({ error: 'That password is not right.' });
+    return res.status(401).json({ error: 'Incorrect password.' });
   }
   throttle.succeed(ip);
+  globalThrottle.succeed('*');
   const { token, maxAge } = auth.issue();
   res.set('Set-Cookie', `${COOKIE}=${token}; Max-Age=${maxAge}; ${cookieFlags(req)}`);
   res.json({ ok: true, next: safeNext(req.body?.next) });
@@ -398,6 +419,12 @@ const server = app.listen(config.port, config.host, () => {
   );
   const st = siteStatus();
   console.log(`Site profile · ${st.source === 'built-in' ? 'built-in' : `${st.source} + built-in fallbacks`}${st.problems.length ? ` · ${st.problems.length} problem(s), see above` : ''}`);
+  if (config.panelPassword && config.panelPassword.length < 12) {
+    console.warn('PANEL_PASSWORD is shorter than 12 characters. Use a long random one if the panel is reachable from the internet.');
+  }
+  if (config.panelPassword && !config.trustProxy) {
+    console.warn('Sign-in runs over the connection as it arrives. If the panel is public, put it behind an HTTPS reverse proxy and set TRUST_PROXY=1.');
+  }
   if (config.host !== '127.0.0.1' && !config.panelPassword) {
     console.warn('Panel is reachable beyond localhost without a password. Set PANEL_PASSWORD if this port is exposed.');
   }

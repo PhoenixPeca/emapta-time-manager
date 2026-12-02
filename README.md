@@ -166,6 +166,14 @@ curl -s localhost:4317/healthz
 
 - The panel can press the real clock-in button. Keep it on `127.0.0.1` and reach it over SSH (`ssh -L 4317:localhost:4317 your-server`). If you publish it, set `PANEL_PASSWORD` and put it behind HTTPS (a reverse proxy): over plain HTTP the password and the session cookie cross the network in the clear. After 5 wrong passwords an address is locked out for 30 s, doubling up to 15 min. Sessions are signed with a key kept in `data/panel-secret`; deleting that file signs everyone out.
 - **Reset app** (panel rail) deletes everything the app has stored: runs, logs, screenshots, the calendar and its times, schedule settings, holidays and the MyEmapta browser session. It keeps `.env`, `data/site.json` and the panel sign-in key, and is refused while a run is in progress. You must type RESET to confirm.
+- **Publishing the panel on the internet:**
+  1. Put it behind an HTTPS reverse proxy that passes the original `Host` header (nginx `proxy_set_header Host $host;`, and the same for `X-Forwarded-For` and `X-Forwarded-Proto`).
+  2. Set `TRUST_PROXY=1`. Session cookies are then `Secure`, HSTS is sent, and sign-in limits apply per real client.
+  3. Use a long random `PANEL_PASSWORD` (the app warns under 12 characters).
+  4. Keep the container port bound to `127.0.0.1` so only the proxy can reach it.
+- What a visitor sees without signing in: a plain "Sign in" page that names neither the app nor the site, and `/healthz` answering only `{"ok":true}`. Everything else (the panel, its styles and scripts, screenshots, the API) needs a session.
+- Sign-in limits: after 5 wrong passwords an address is locked out for 30 s, doubling up to 15 min; after 20 wrong passwords from any mix of addresses, everyone waits a minute, doubling up to 15 min. During an attack that can lock you out briefly too, but it can't let a guess through.
+- Signing out clears this browser's session. To sign out every browser (say, a lost laptop), change `PANEL_PASSWORD` and restart, or delete `data/panel-secret`.
 - The panel refuses changes from other websites (cross-site requests, DNS rebinding) and can't be framed. Without `PANEL_PASSWORD` it only answers requests addressed to `localhost`.
 - `.env` holds your Emapta, mailbox and Pushover secrets in plain text; keep it `chmod 600` and out of backups you share. The browser profile in the volume holds a live Emapta session: treat the volume as a credential.
 
