@@ -234,17 +234,23 @@ export function pageAgent(arg) {
       // The My Shift card: the smallest block whose text shows both an IN and an OUT time,
       // preferring one titled like the card. Its buttons: any button named Clock-In / Clock-Out.
       enable();
+      // Inside the clock windows the card has no times, only a prompt and a big button; then
+      // `summary` is the smallest block titled like the card that holds more than its title.
       const blocks = [];
+      const titled = [];
       for (const e of everything()) {
-        if (SKIP.has(e.tagName) || e === document.body || e === document.documentElement) continue;
+        if (SKIP.has(e.tagName) || e === document.body || e === document.documentElement || !rendered(e)) continue;
         const t = nameOf(e);
-        if (t && t.length < 600 && P.shiftIn.test(t) && P.shiftOut.test(t)) blocks.push(t);
+        if (!t || t.length >= 600) continue;
+        if (P.shiftIn.test(t) && P.shiftOut.test(t)) blocks.push(t);
+        if (P.shiftCard && P.shiftCard.test(t) && t.replace(P.shiftCard, '').trim()) titled.push(t);
       }
       const smallest = (list) => list.sort((a, b) => a.length - b.length)[0] || null;
       const card = smallest(blocks.filter((t) => P.shiftCard && P.shiftCard.test(t))) || smallest(blocks);
+      const summary = card || smallest(titled);
       const either = new RegExp(`(?:${patterns.clockInButton})|(?:${patterns.clockOutButton})`, 'i');
       const buttons = buttonsMatching(either).map((e) => ({ text: nameOf(e), ...box(e) }));
-      return { card, buttons };
+      return { card, summary, buttons };
     }
 
     case 'dialog': {

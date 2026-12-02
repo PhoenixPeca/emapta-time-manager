@@ -199,7 +199,9 @@ Before pressing, a live run checks the card:
 | clock-out | IN has a time, OUT is `--`, and the button reads "Clock-Out…" | already clocked out: reports it and does nothing. Not clocked in: stops |
 | clock-in | IN is `--` and the button reads "Clock-In…" | already clocked in: reports it and does nothing |
 
-After pressing, it waits up to 25 seconds for the card to show the new time.
+**Inside the clock windows** (around shift start and end) Emapta hides the IN/OUT row and shows only a prompt ("It's time to start your shift") and one large button. Then the button is the state: Emapta offers Clock-In only before you clock in, and Clock-Out only after. A clock-in run that finds only a Clock-Out button reports "already clocked in"; a clock-out run that finds only a Clock-In button stops. "Shift Completed" means both are done.
+
+After pressing, it waits up to 45 seconds for proof: the new time on the card, or (when no times are shown and no dialog is open) the card moving on: offering Clock-Out after a clock-in, or saying the shift is completed after a clock-out. A button that only disappears is not proof.
 
 - **Confirmation dialog:** it answers a dialog only if the dialog is clearly about this action. Any other dialog stops the run without an answer.
 - **Never presses twice:** if the time never appears, it stops and tells you to check MyEmapta. A scheduled retry is skipped whenever the button was pressed.

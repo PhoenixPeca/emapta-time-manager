@@ -433,8 +433,16 @@ function chipFor(date, which, day) {
     return `<button class="chip ${cls}" type="button" disabled${title} ${retrying ? ` aria-label="${esc(`Clock-${which} ${date}: failed, retrying at ${fmtRetry.format(new Date(r.retryAt))}`)}"` : ''}>${mark}<span>${text}</span>${when}</button>`;
   }
   const on = Boolean(day[which]);
-  return `<button class="chip" type="button" data-date="${date}" data-which="${which}" aria-pressed="${on}" ${past ? 'disabled' : ''}
-    aria-label="Clock-${which} ${date} ${time}">
+  // Today's switch locks once its time and catch-up window have passed: say so, since a locked
+  // switch otherwise looks like any past day's.
+  let why = '';
+  if (past && isToday) {
+    const last = toMin(cal.times[which]) + cal.graceMinutes;
+    const until = fmt12(`${String(Math.floor(last / 60) % 24).padStart(2, '0')}:${String(last % 60).padStart(2, '0')}`);
+    why = `Too late for today: the ${time} clock-${which} can start until ${until} at the latest. Times are set above and apply to every day.`;
+  }
+  return `<button class="chip" type="button" data-date="${date}" data-which="${which}" aria-pressed="${on}" ${past ? 'disabled' : ''}${why ? ` title="${esc(why)}"` : ''}
+    aria-label="Clock-${which} ${date} ${time}${why ? `. ${esc(why)}` : ''}">
     <span>${label}</span><span class="t">${short}</span></button>`;
 }
 

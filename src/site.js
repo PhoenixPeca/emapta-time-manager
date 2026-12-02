@@ -58,6 +58,9 @@ const DEFAULTS = {
     shiftCard: ['^my shift\\b'],
     shiftIn: ['\\bIN\\s*:\\s*(\\d{1,2}:\\d{2}\\s*[AP]M|--)'],
     shiftOut: ['\\bOUT\\s*:\\s*(\\d{1,2}:\\d{2}\\s*[AP]M|--)'],
+    // Inside the clock-in and clock-out windows the card drops its IN/OUT row and shows only a
+    // prompt ("It's time to start your shift") and a large button. After clock-out it may say this.
+    shiftCompleted: ['\\bshift completed\\b'],
     // The card's buttons. Kept strict on purpose: these are the only buttons the robot presses on
     // the dashboard, and exactly one must match before it presses.
     clockInButton: ['clock[\\s-]?in\\b'],

@@ -263,3 +263,59 @@ test('after a restart, a cut-off clock action is retried only if it never reache
     backup == null ? fs.rmSync(file, { force: true }) : fs.writeFileSync(file, backup);
   }
 });
+
+// ---- Inside the clock windows: no IN/OUT row, one large button (dashboard of 3 Dec, 6:24 AM) --
+const WINDOW_IN = { card: null, summary: "My Shift Timebound: 7:00 AM - 4:00 PM It's time to start your shift", buttons: [IN_BTN] };
+const WINDOW_OUT = { card: null, summary: "My Shift Timebound: 7:00 AM - 4:00 PM It's time to end your shift", buttons: [OUT_BTN] };
+const windowShift = (w) => ({ ...w, completed: false, ...parseShiftLabel('') });
+
+test('clock windows: the offered button decides when the card shows no times', () => {
+  assert.equal(planShiftAction('clock-in', windowShift(WINDOW_IN)).kind, 'press');
+  assert.equal(planShiftAction('clock-out', windowShift(WINDOW_OUT)).kind, 'press');
+  // Card offers the other action: clock-in is already done; clock-out is not possible yet.
+  assert.equal(planShiftAction('clock-in', windowShift(WINDOW_OUT)).kind, 'already-done');
+  assert.equal(planShiftAction('clock-out', windowShift(WINDOW_IN)).kind, 'blocked');
+  // Shift completed: nothing to do either way.
+  const done = { card: null, summary: 'My Shift Shift Completed', buttons: [], completed: true, ...parseShiftLabel('') };
+  assert.equal(planShiftAction('clock-out', done).kind, 'already-done');
+  assert.equal(planShiftAction('clock-in', done).kind, 'already-done');
+  // Nothing readable at all: still refused.
+  assert.equal(planShiftAction('clock-in', { card: null, summary: null, buttons: [], ...parseShiftLabel('') }).kind, 'blocked');
+});
+
+test('clock-in window dry run marks the button and presses nothing', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  const page = fakePage(null, [IN_BTN]);
+  const notes = [];
+  const res = await runShiftAction(page, 'clock-in', { live: false, note: (m) => notes.push(m) });
+  assert.equal(res.outcome, 'rehearsed');
+  assert.equal(page.clicks, 0);
+  assert.equal(page.marked, 1);
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+});
+
+test('live clock-in in the window: confirmed when the card flips to Clock-Out, not when a dialog hides it', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  let reads = 0;
+  const page = {
+    clicks: 0,
+    async evaluate(fn, arg) {
+      if (arg?.cmd === 'press') { page.clicks += 1; return { ok: true, text: IN_BTN.text }; }
+      // After the press: a progress dialog hides the card (no buttons), then the card offers Clock-Out.
+      if (arg?.cmd === 'dialog') return page.clicks && reads <= 3 ? { text: 'Clocking In... Please do not reload or exit this page', buttons: [] } : null;
+      if (arg?.cmd === 'shift') {
+        if (!page.clicks) return { card: null, summary: WINDOW_IN.summary, buttons: [IN_BTN] };
+        reads += 1;
+        return reads <= 3 ? { card: null, summary: null, buttons: [] } : { card: null, summary: 'My Shift', buttons: [OUT_BTN] };
+      }
+      return null;
+    },
+    async screenshot() { return Buffer.from('png'); },
+  };
+  const res = await runShiftAction(page, 'clock-in', { live: true, note });
+  assert.equal(page.clicks, 1);
+  assert.equal(res.outcome, 'done');
+  assert.match(res.message, /offers "Clock-Out/);
+  assert.ok(reads > 3, 'did not call it done while the dialog hid the card');
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+});

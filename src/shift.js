@@ -48,8 +48,12 @@ export async function readShift(page) {
   const raw = await agent(page, 'shift');
   // Button boxes as left/top for the rehearsal mark.
   const buttons = (raw.buttons || []).map((b) => ({ ...b, x: b.left ?? b.x, y: b.top ?? b.y }));
-  return { card: raw.card, buttons, ...parseShiftLabel(raw.card || '') };
+  const summary = raw.summary || raw.card || null;
+  return { card: raw.card, summary, completed: rx.shiftCompleted.test(summary || ''), buttons, ...parseShiftLabel(raw.card || '') };
 }
+
+const describe = (shift) =>
+  shift.found ? `IN ${shift.clockIn || '--'} · OUT ${shift.clockOut || '--'}` : shift.summary ? `"${shift.summary.slice(0, 120)}" (no times shown)` : 'card not read';
 
 /**
  * Decide what an action would do given the card's state. Never clicks.
@@ -58,15 +62,24 @@ export async function readShift(page) {
 export function planShiftAction(action, shift) {
   const spec = ACTIONS[action];
   if (!spec) return { kind: 'blocked', reason: `Unknown action "${action}"` };
-  if (!shift.card) return { kind: 'blocked', reason: 'The My Shift card was not found on the dashboard' };
-  const button = shift.buttons.find((b) => spec.button.test(b.text));
-  const other = shift.buttons.find((b) => !spec.button.test(b.text));
+  const buttons = shift.buttons || [];
+  if (!shift.card && !shift.summary && !buttons.length) return { kind: 'blocked', reason: 'The My Shift card was not found on the dashboard' };
+  const button = buttons.find((b) => spec.button.test(b.text));
+  const other = buttons.find((b) => !spec.button.test(b.text));
+  // Two sources of truth. When the card shows its IN/OUT row, the times decide. Inside the clock
+  // windows Emapta hides that row and shows one large button instead; then the button it offers
+  // is the state: Clock-In only before clocking in, Clock-Out only after.
+  const timesShown = Boolean(shift.found);
 
   if (action === 'clock-out') {
     if (shift.clockOut) return { kind: 'already-done', reason: `Already clocked out at ${shift.clockOut}` };
-    if (!shift.clockIn) return { kind: 'blocked', reason: 'Not clocked in yet, so there is nothing to clock out of' };
+    if (shift.completed) return { kind: 'already-done', reason: 'Shift already completed' };
+    if (timesShown && !shift.clockIn) return { kind: 'blocked', reason: 'Not clocked in yet, so there is nothing to clock out of' };
+    if (!timesShown && !button && other) return { kind: 'blocked', reason: `Not clocked in yet: the card offers "${other.text}"` };
   } else {
     if (shift.clockIn) return { kind: 'already-done', reason: `Already clocked in at ${shift.clockIn}` };
+    if (shift.completed) return { kind: 'already-done', reason: 'Shift already completed' };
+    if (!timesShown && !button && other) return { kind: 'already-done', reason: `Already clocked in: the card offers "${other.text}"` };
   }
   if (!button) {
     return {
@@ -127,11 +140,11 @@ export async function runShiftAction(page, action, opts) {
   const { live, note } = opts;
   const spec = ACTIONS[action];
   let shift = await readShift(page);
-  for (let i = 0; i < 20 && !shift.card; i++) {
+  for (let i = 0; i < 20 && !shift.card && !shift.buttons.length; i++) {
     await sleep(500);
     shift = await readShift(page);
   }
-  note(`My Shift: IN ${shift.clockIn || '--'} · OUT ${shift.clockOut || '--'} · button "${shift.buttons.map((b) => b.text).join('", "') || 'none'}"`);
+  note(`My Shift: ${describe(shift)} · button "${shift.buttons.map((b) => b.text).join('", "') || 'none'}"`);
   const plan = planShiftAction(action, shift);
 
   if (plan.kind === 'blocked') throw new Error(`${spec.label} not possible: ${plan.reason}`);
@@ -144,7 +157,7 @@ export async function runShiftAction(page, action, opts) {
     await markButton(page, plan.button, 'Dry run · not pressed');
     const image = await page.screenshot({ type: 'png' });
     await unmark(page);
-    const message = `Dry run: found "${plan.button.text}", not pressed · IN ${shift.clockIn || '--'} · OUT ${shift.clockOut || '--'}`;
+    const message = `Dry run: found "${plan.button.text}", not pressed · ${describe(shift)}`;
     note(message);
     return { outcome: 'rehearsed', message, image, clicked: false, shift };
   }
@@ -167,17 +180,28 @@ async function pressAndConfirm(page, action, spec, { live, note }) {
   let confirmedDialog = false;
   let sawProgress = false;
   const until = Date.now() + 45000;
+  const other = action === 'clock-in' ? ACTIONS['clock-out'].button : ACTIONS['clock-in'].button;
   while (Date.now() < until) {
     await sleep(700);
     const now = await readShift(page);
+    const dialog = await agent(page, 'dialog');
     const done = action === 'clock-out' ? now.clockOut : now.clockIn;
-    if (done) {
-      const message = `Clocked ${action === 'clock-in' ? 'in' : 'out'} at ${done}`;
+    // Proof it went through: the time appears on the card; or, with no times shown and no dialog
+    // open (a dialog can hide the card), the card moved on: after clock-in it offers Clock-Out,
+    // after clock-out it says the shift is completed. A button merely disappearing is not proof.
+    const moved =
+      !dialog &&
+      !now.found &&
+      !now.buttons.some((b) => spec.button.test(b.text)) &&
+      (action === 'clock-in' ? now.buttons.some((b) => other.test(b.text)) : now.completed);
+    if (done || moved) {
+      const message = done
+        ? `Clocked ${action === 'clock-in' ? 'in' : 'out'} at ${done}`
+        : `Clocked ${action === 'clock-in' ? 'in' : 'out'}: the card now ${action === 'clock-in' ? `offers "${now.buttons.find((b) => other.test(b.text)).text}"` : 'shows the shift completed'} (no time shown)`;
       note(message);
       return { outcome: 'done', message, image: await page.screenshot({ type: 'png' }), clicked: true, shift: now };
     }
     if (!confirmedDialog) {
-      const dialog = await agent(page, 'dialog');
       // Emapta shows a progress dialog with no buttons ("Clocking Out... Please do not reload or
       // exit this page") while it saves. That is not a question: wait it out, touch nothing.
       if (dialog && !dialog.buttons.filter(Boolean).length && rx.progressDialog.test(dialog.text)) {

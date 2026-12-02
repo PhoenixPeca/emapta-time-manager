@@ -176,3 +176,31 @@ test('text hidden with display:none (MyEmapta\'s crash fallback) is not read as 
   assert.match(await agent(p, 'text'), rx.loadFailed);
   await p.close();
 });
+
+test('clock-in window card (no IN/OUT row, one big button) reads and plans a press', { skip }, async () => {
+  const BTN = `<flt-semantics role="button" aria-label="Clock-In to start your shift" ${at(997, 184, 403, 52)}></flt-semantics>`;
+  const shapes = {
+    // The card as one labelled node holding the button...
+    labelled: `<flt-semantics-host ${at(0, 0, 1440, 900)}>
+      <flt-semantics aria-label="Attendance All good!" ${at(113, 168, 264, 120)}></flt-semantics>
+      <flt-semantics ${at(981, 96, 435, 164)}><flt-semantics ${at(997, 116, 300, 24)}>My Shift Timebound: 7:00 AM - 4:00 PM It's time to start your shift</flt-semantics>${BTN}</flt-semantics>
+    </flt-semantics-host>`,
+    // ...or loose pieces with no card container.
+    flat: `<flt-semantics-host ${at(0, 0, 1440, 900)}>
+      <flt-semantics aria-label="Attendance All good!" ${at(113, 168, 264, 120)}></flt-semantics>
+      <flt-semantics ${at(997, 116, 80, 24)}>My Shift</flt-semantics>
+      <flt-semantics ${at(1200, 116, 200, 24)}>Timebound: 7:00 AM - 4:00 PM</flt-semantics>
+      <flt-semantics ${at(997, 150, 300, 24)}>It's time to start your shift</flt-semantics>${BTN}
+    </flt-semantics-host>`,
+  };
+  for (const [name, html] of Object.entries(shapes)) {
+    const p = await page(html);
+    const shift = await readShift(p);
+    assert.equal(shift.found, false, `${name}: no times shown`);
+    assert.deepEqual(shift.buttons.map((b) => b.text), ['Clock-In to start your shift'], name);
+    assert.equal(planShiftAction('clock-in', shift).kind, 'press', name);
+    assert.equal(planShiftAction('clock-out', shift).kind, 'blocked', name);
+    if (name === 'labelled') assert.match(shift.summary, /time to start your shift/, name);
+    await p.close();
+  }
+});
