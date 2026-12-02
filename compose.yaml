@@ -23,12 +23,14 @@ services:
     # On stop or redeploy the app waits (up to 75 s) for a run in progress, so a clock action is
     # not cut off mid-press. Docker's default of 10 s would kill it first.
     stop_grace_period: 90s
-    # Keep container logs bounded on a long-running host.
+    # Container logs are capped at 3 compressed files of 10 MB (about 30 MB at most, usually far
+    # less), so they can never fill the host's disk.
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
+        compress: "true"
 
 volumes:
   emapta-data:

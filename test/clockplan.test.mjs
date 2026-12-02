@@ -177,3 +177,77 @@ test('schedules follow Manila time on a server in any other time zone', async ()
     process.env.TZ = original;
   }
 });
+
+// ---- Auto-schedule and pruning ----
+import { autoSchedule, prunePlan } from '../src/clockplan.js';
+
+const hols = (list = []) => ({ fetchedAt: '2026-12-01T00:00:00Z', years: ['2026'], holidays: list });
+
+test('auto-schedule fills weekdays without a PH or AU holiday, and nothing else', () => {
+  const p = { ...plan(), autoWeekdays: true };
+  // Thu 3 Dec 2026, 05:00 Manila: window is Dec 3 .. Dec 17
+  const now = at('2026-12-03', '05:00');
+  const list = hols([{ date: '2026-12-08', country: 'PH', name: 'Immaculate Conception' }, { date: '2026-12-10', country: 'AU', name: 'Test AU' }, { date: '2026-12-11', country: 'US', name: 'Not counted' }]);
+  const changes = autoSchedule(p, list, now);
+  const on = (d) => [p.days[d]?.in, p.days[d]?.out];
+  assert.deepEqual(on('2026-12-03'), [true, true]); // today, both still ahead
+  assert.deepEqual(on('2026-12-04'), [true, true]); // Fri
+  assert.deepEqual(on('2026-12-05'), [undefined, undefined]); // Sat
+  assert.deepEqual(on('2026-12-06'), [undefined, undefined]); // Sun
+  assert.deepEqual(on('2026-12-08'), [undefined, undefined]); // PH holiday
+  assert.deepEqual(on('2026-12-10'), [undefined, undefined]); // AU holiday
+  assert.deepEqual(on('2026-12-11'), [true, true]); // other countries don't count
+  assert.equal(p.days['2026-12-04'].auto, true);
+  assert.ok(changes.length > 0);
+  assert.equal(autoSchedule(p, list, now).length, 0, 'second pass changes nothing');
+  assert.equal(p.reviewedWeeks, undefined, 'auto-schedule does not confirm weeks');
+});
+
+test('auto-schedule is off by default and needs the holiday list for that year', () => {
+  const now = at('2026-12-28', '05:00'); // window reaches into January 2027
+  assert.deepEqual(autoSchedule(plan(), hols(), now), []);
+  const p = { ...plan(), autoWeekdays: true };
+  autoSchedule(p, hols(), now);
+  assert.equal(p.days['2026-12-29']?.in, true);
+  assert.equal(p.days['2027-01-04'], undefined, '2027 list not loaded: left alone');
+  const q = { ...plan(), autoWeekdays: true };
+  assert.deepEqual(autoSchedule(q, { fetchedAt: null, years: [], holidays: [] }, now), []);
+});
+
+test('auto-schedule never touches days set by hand, and never adds an action whose warm-up has begun', () => {
+  const p = { ...plan(), autoWeekdays: true };
+  const now = at('2026-12-03', '06:40'); // clock-in warm-up (06:35) has begun
+  setDay(p, '2026-12-04', { in: false, out: true }, now); // by hand
+  autoSchedule(p, hols(), now);
+  assert.deepEqual([p.days['2026-12-04'].in, p.days['2026-12-04'].out, p.days['2026-12-04'].manual], [false, true, true]);
+  assert.deepEqual([p.days['2026-12-03'].in, p.days['2026-12-03'].out], [false, true]);
+});
+
+test('auto-schedule switches off a day it filled that later became a holiday, but not a hand-set one', () => {
+  const p = { ...plan(), autoWeekdays: true };
+  const now = at('2026-12-03', '05:00');
+  autoSchedule(p, hols(), now);
+  setDay(p, '2026-12-09', { in: true, out: true }, now); // explicit by hand
+  autoSchedule(p, hols([{ date: '2026-12-07', country: 'AU', name: 'New' }, { date: '2026-12-09', country: 'PH', name: 'New' }]), now);
+  assert.deepEqual([p.days['2026-12-07'].in, p.days['2026-12-07'].out], [false, false]);
+  assert.deepEqual([p.days['2026-12-09'].in, p.days['2026-12-09'].out], [true, true]);
+});
+
+test('a preset hands days back to auto-schedule', () => {
+  const p = { ...plan(), autoWeekdays: true };
+  const now = at('2026-12-03', '05:00');
+  setDay(p, '2026-12-04', { in: false }, now);
+  assert.equal(p.days['2026-12-04'].manual, true);
+  setDay(p, '2026-12-04', { in: false, out: false }, now, { by: 'preset' });
+  assert.equal(p.days['2026-12-04'].manual, undefined);
+  autoSchedule(p, hols(), now);
+  assert.deepEqual([p.days['2026-12-04'].in, p.days['2026-12-04'].out], [true, true]);
+});
+
+test('prunePlan keeps 14 days of history', () => {
+  const p = { ...plan(), days: { '2026-11-18': {}, '2026-11-19': {}, '2026-12-01': {} }, reviewedWeeks: { '2026-11-09': 'x', '2026-11-16': 'x' } };
+  const removed = prunePlan(p, at('2026-12-03', '00:10')); // cutoff 2026-11-19
+  assert.equal(removed, 1);
+  assert.deepEqual(Object.keys(p.days), ['2026-11-19', '2026-12-01']);
+  assert.deepEqual(Object.keys(p.reviewedWeeks), ['2026-11-16']);
+});

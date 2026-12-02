@@ -4,14 +4,17 @@ import express from 'express';
 import path from 'node:path';
 import { config, configStatus, loadSettings, ROOT, RUNS_FILE, SHOTS_DIR, TIMEZONE } from './config.js';
 import * as runnerState from './runner.js';
-import { abortRun, clearRuns, deleteRun, events, getRun, isRunning, listRuns, resetSession, startRun, STEPS, waitForIdle } from './runner.js';
-import { initScheduler, nextRun, schedulerHealth, stopScheduler, updateSchedule } from './scheduler.js';
+import { abortRun, clearRuns, deleteRun, events, getRun, isRunning, listRuns, resetApp, resetSession, startRun, STEPS, waitForIdle } from './runner.js';
+import { applyAutoSchedule, initScheduler, nextRun, schedulerHealth, stopScheduler, updateSchedule } from './scheduler.js';
 import { testImap } from './imap.js';
 import { sendPushover } from './pushover.js';
 import { liveAllowed } from './shift.js';
-import { addDays, isReviewed, loadPlan, markReviewed, nextAction, nextWeekStart, savePlan, setDay, setTimes, windowDates, zonedNow } from './clockplan.js';
+import { addDays, autoVerdict, isReviewed, minutesToNextAction, loadPlan, markReviewed, nextAction, nextWeekStart, savePlan, setDay, setTimes, windowDates, zonedNow } from './clockplan.js';
 import { loadHolidays, manualCooldownLeft } from './holidays.js';
 import { siteStatus } from './site.js';
+import { checkBrowser, healthStatus, startHealthChecks, stopHealthChecks } from './health.js';
+import os from 'node:os';
+import { COOKIE, createAuth, createThrottle, readCookie, safeNext } from './panel-auth.js';
 
 // A stray promise rejection (e.g. from a page event handler) is logged, never fatal: crashing
 // would cut off a clock action in progress. An uncaught exception leaves state unknown: log, exit,
@@ -26,9 +29,14 @@ const app = express();
 app.disable('x-powered-by');
 
 // Healthy means the scheduler loop is ticking: a stuck loop would silently skip clock actions.
+// Healthy means the app can do its job: the scheduler loop is ticking (a stuck loop would
+// silently skip clock actions) and Chrome passes its checks (see health.js). The container's
+// health check (healthcheck.js) restarts the app when this stays unhealthy.
 app.get('/healthz', (_req, res) => {
   const health = schedulerHealth();
-  res.status(health.ticking ? 200 : 503).json({ ok: health.ticking, running: isRunning(), ...health });
+  const h = healthStatus();
+  const ok = health.ticking && h.browserOk;
+  res.status(ok ? 200 : 503).json({ ok, running: isRunning(), ...health, ...h });
 });
 
 // Security headers. The panel can press a real clock-in button, so it must never be framed by
@@ -44,14 +52,21 @@ app.use((_req, res, next) => {
   next();
 });
 
-if (config.panelPassword) {
-  const expected = Buffer.from(config.panelPassword);
+// With PANEL_PASSWORD set, everything except the sign-in page (and what it needs to draw) asks
+// for a session: pages redirect to /login, API calls get 401 so the panel can send you there.
+const auth = config.panelPassword ? createAuth(config.panelPassword) : null;
+const throttle = createThrottle();
+const OPEN_PATHS = /^\/(login(\.html|\.js)?|app\.css|fonts\/[\w.-]+|favicon\.ico)$/;
+const signedIn = (req) => Boolean(auth?.verify(readCookie(req.headers.cookie, COOKIE)));
+const cookieFlags = (req) => `Path=/; HttpOnly; SameSite=Strict${req.secure || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''}`;
+if (auth) {
   app.use((req, res, next) => {
-    const [scheme, b64] = (req.headers.authorization || '').split(' ');
-    const pass = scheme === 'Basic' && b64 ? Buffer.from(b64, 'base64').toString().split(':').slice(1).join(':') : '';
-    const given = Buffer.from(pass);
-    if (given.length === expected.length && crypto.timingSafeEqual(given, expected)) return next();
-    res.set('WWW-Authenticate', 'Basic realm="Emapta Time Manager"').status(401).send('Password required');
+    if (OPEN_PATHS.test(req.path) || (req.path === '/api/login' && req.method === 'POST')) return next();
+    if (signedIn(req)) return next();
+    res.set('Cache-Control', 'no-store');
+    if (req.path.startsWith('/api/') || req.path.startsWith('/shots/')) return res.status(401).json({ error: 'Sign in to use the panel', signIn: true });
+    if (req.method !== 'GET' && req.method !== 'HEAD') return res.status(401).send('Sign in to use the panel');
+    res.redirect(302, `/login?next=${encodeURIComponent(req.originalUrl)}`);
   });
 }
 // Requests that change anything must come from the panel itself. A page on another site can
@@ -85,6 +100,32 @@ app.use('/api', (req, res, next) => {
   next();
 });
 app.use(express.json({ limit: '32kb' }));
+
+// Sign-in page. Without a panel password there is nothing to sign in to.
+app.get('/login', (req, res) => {
+  if (!auth || signedIn(req)) return res.redirect(302, safeNext(req.query.next));
+  res.set('Cache-Control', 'no-store').sendFile(path.join(ROOT, 'public', 'login.html'));
+});
+app.post('/api/login', async (req, res) => {
+  if (!auth) return res.json({ ok: true, next: '/' });
+  const ip = req.ip || req.socket.remoteAddress || '?';
+  const wait = throttle.wait(ip);
+  if (wait) return res.status(429).json({ error: `Too many wrong passwords. Try again in ${wait < 60 ? `${wait} s` : `${Math.ceil(wait / 60)} min`}.`, wait });
+  if (!auth.checkPassword(req.body?.password)) {
+    throttle.fail(ip);
+    await new Promise((r) => setTimeout(r, 400)); // every wrong guess costs time
+    console.warn(`Panel sign-in refused (wrong password) from ${ip}`);
+    return res.status(401).json({ error: 'That password is not right.' });
+  }
+  throttle.succeed(ip);
+  const { token, maxAge } = auth.issue();
+  res.set('Set-Cookie', `${COOKIE}=${token}; Max-Age=${maxAge}; ${cookieFlags(req)}`);
+  res.json({ ok: true, next: safeNext(req.body?.next) });
+});
+app.post('/api/logout', (req, res) => {
+  res.set('Set-Cookie', `${COOKIE}=; Max-Age=0; ${cookieFlags(req)}`);
+  res.json({ ok: true });
+});
 app.use(express.static(path.join(ROOT, 'public')));
 app.use('/shots', express.static(SHOTS_DIR, { maxAge: '1h' }));
 
@@ -96,6 +137,8 @@ app.get('/api/state', (_req, res) => {
     steps: STEPS,
     config: configStatus(),
     clockActionsUnlocked: liveAllowed(),
+    signIn: Boolean(auth),
+    health: healthStatus(),
     schedule: loadSettings().schedule,
     timezone: TIMEZONE,
     nextRun: nextRun(),
@@ -157,6 +200,9 @@ function calendarState() {
     holidayCountries: hol.countries,
     holidayYears: hol.years || [],
     holidaysFetchedAt: hol.fetchedAt,
+    autoWeekdays: plan.autoWeekdays,
+    // Weekdays auto-schedule can't decide yet: their year's holiday list isn't loaded.
+    autoWaiting: dates.filter((d) => autoVerdict(d, hol).unknown && !plan.days[d]?.manual),
     next: nextAction(plan),
     live: liveAllowed(),
     nextWeek: (() => {
@@ -171,7 +217,8 @@ app.get('/api/calendar', (_req, res) => res.json(calendarState()));
 app.put('/api/calendar/days/:date', (req, res) => {
   try {
     const plan = loadPlan();
-    setDay(plan, req.params.date, req.body || {});
+    const { in: inOn, out: outOn } = req.body || {};
+    setDay(plan, req.params.date, { in: inOn, out: outOn });
     savePlan(plan);
     res.json(calendarState());
   } catch (e) {
@@ -190,10 +237,24 @@ app.put('/api/calendar/times', (req, res) => {
   }
 });
 
+// Auto-schedule on or off. Switching it on fills the window straight away.
+app.put('/api/calendar/auto', (req, res) => {
+  const { on } = req.body || {};
+  if (typeof on !== 'boolean') return res.status(400).json({ error: 'Expected { on: true|false }' });
+  const plan = loadPlan();
+  plan.autoWeekdays = on;
+  savePlan(plan);
+  const changes = applyAutoSchedule();
+  res.json({ ...calendarState(), autoChanged: changes.length });
+});
+
 // Presets over the whole window: weekdays that are not Philippine holidays, or clear everything.
+// Both hand every day back to auto-schedule; Clear also switches auto-schedule off, so the
+// calendar stays empty.
 app.post('/api/calendar/preset', (req, res) => {
   const { preset } = req.body || {};
   const plan = loadPlan();
+  if (preset === 'clear') plan.autoWeekdays = false;
   const hol = new Set(loadHolidays().holidays.filter((h) => h.country === 'PH').map((h) => h.date));
   const skipped = [];
   for (const date of windowDates(plan)) {
@@ -201,7 +262,7 @@ app.post('/api/calendar/preset', (req, res) => {
     const on = preset === 'weekdays' ? weekday >= 1 && weekday <= 5 && !hol.has(date) : false;
     for (const which of ['in', 'out']) {
       try {
-        setDay(plan, date, { [which]: on });
+        setDay(plan, date, { [which]: on }, new Date(), { by: 'preset' });
       } catch {
         skipped.push(`${date} ${which}`);
       }
@@ -237,6 +298,27 @@ app.post('/api/session/reset', (_req, res) => {
   } catch (e) {
     res.status(409).json({ error: e.message });
   }
+});
+
+// Factory reset. The body must say so, so no stray request can wipe the app.
+app.post('/api/reset-app', (req, res) => {
+  if (req.body?.confirm !== 'RESET') return res.status(400).json({ error: 'Type RESET to confirm' });
+  try {
+    const removed = resetApp();
+    updateSchedule({}); // settings are gone: put the default schedule back in force
+    console.log(`App reset from the panel: removed ${removed.join(', ') || 'nothing'}`);
+    res.json({ ok: true, removed });
+  } catch (e) {
+    res.status(e.code === 'BUSY' ? 409 : 500).json({ error: e.message });
+  }
+});
+
+// Check Chrome now (from the panel's Test button). Refused during a run.
+app.post('/api/test/browser', async (_req, res) => {
+  if (isRunning()) return res.status(409).json({ error: 'A run is in progress (it uses Chrome); try again after it finishes.' });
+  const r = await checkBrowser({ force: true });
+  if (!r) return res.status(409).json({ error: 'A Chrome check is already running' });
+  res.status(r.ok ? 200 : 500).json({ ...r, health: healthStatus(), error: r.ok ? undefined : r.error });
 });
 
 app.post('/api/test/imap', async (_req, res) => {
@@ -293,6 +375,20 @@ setInterval(() => {
 
 initScheduler();
 const server = app.listen(config.port, config.host, () => {
+  // For the container health check, which restarts this process if it stays unhealthy.
+  try {
+    fs.writeFileSync(path.join(os.tmpdir(), 'etm-server.pid'), JSON.stringify({ pid: process.pid, startedAt: Date.now() }));
+  } catch (e) {
+    console.warn(`Could not write the pid file: ${e.message}`);
+  }
+  // Chrome and disk checks stay clear of runs and of the 20 minutes before a clock action.
+  startHealthChecks({
+    isBusy: () => {
+      if (isRunning()) return true;
+      const m = minutesToNextAction(loadPlan());
+      return m != null && m <= 20;
+    },
+  });
   const c = configStatus();
   const h = schedulerHealth();
   console.log(`Emapta Time Manager panel listening on http://${config.host}:${config.port}`);
@@ -321,6 +417,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
     shuttingDown = true;
     console.log(`${sig} received, shutting down`);
     stopScheduler();
+    stopHealthChecks();
     server.close();
     server.closeAllConnections?.();
     if (isRunning()) {

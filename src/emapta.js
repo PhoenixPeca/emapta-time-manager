@@ -27,7 +27,8 @@ export async function launch(note = () => {}) {
   }
   const identity = await resolveIdentity(note);
   const ctx = await chromium.launchPersistentContext(PROFILE_DIR, {
-    args: ['--disable-dev-shm-usage', '--lang=en-US', '--accept-lang=en-US,en'],
+    // No crash reports (they pile up on disk and are never sent), and a capped page cache.
+    args: ['--disable-dev-shm-usage', '--lang=en-US', '--accept-lang=en-US,en', '--disable-crash-reporter', '--disable-breakpad', '--disk-cache-size=67108864'],
     // Full Chromium in new-headless mode: the minimal headless shell brands itself "HeadlessChrome".
     channel: 'chromium',
     headless: config.headless,

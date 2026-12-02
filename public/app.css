@@ -134,12 +134,15 @@ h1, h2, p { margin: 0; }
 .run-item[aria-current="true"] .run-code { color: #fff; }
 
 .setup { border-top: 1px solid var(--film-line); padding: 16px 0 20px; }
+.setup .rail-btn { display: block; }
+.setup .rail-btn + .rail-btn { margin-top: 8px; }
 .setup ul { list-style: none; padding: 0; margin: 10px 0 14px; display: grid; gap: 8px; }
 .setup li { display: grid; grid-template-columns: 16px 1fr auto; gap: 8px; align-items: center; font-size: var(--meta); }
 .setup li .sub { grid-column: 2 / -1; color: var(--film-muted); margin-top: -6px; overflow-wrap: anywhere; }
 .setup .ic { width: 14px; height: 14px; }
 .setup .ok { color: #7fcf9c; }
 .setup .no { color: #ff7a66; }
+.setup .wait { color: var(--film-muted); }
 .rail-btn {
   background: none;
   border: 1px solid #45443f;
@@ -186,7 +189,13 @@ h1 { font-size: 21px; font-weight: 650; letter-spacing: -.01em; }
 .outcome.ok { color: var(--ok); }
 .outcome.bad { color: var(--grease); }
 .outcome.live { color: var(--ink); }
-.actions { display: flex; gap: 10px; }
+.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+.actions .btn { white-space: nowrap; }
+.auto-toggle { cursor: pointer; user-select: none; }
+.auto-toggle input { accent-color: var(--film); width: 15px; height: 15px; margin: 0; }
+.auto-toggle.on { border-color: var(--ink); }
+.auto-toggle:has(input:focus-visible) { outline: 2px solid var(--ink); outline-offset: 2px; }
+.cal-auto-note { margin-top: 4px; font-size: var(--meta); color: var(--graphite); }
 
 .btn {
   display: inline-flex;
@@ -290,6 +299,9 @@ body[data-view="calendar"] .run-only { display: none !important; }
 .chip:hover:not(:disabled) { border-color: var(--ink); color: var(--ink); }
 .chip[aria-pressed="true"] { background: var(--film); border-color: var(--film); color: var(--amber); }
 .chip[aria-pressed="true"] .t { color: var(--film-text); }
+/* Switched-on chips keep their amber label on hover (the plain hover above would turn it ink,
+   invisible on film); the hover shows as a lighter edge instead. */
+.chip[aria-pressed="true"]:hover:not(:disabled) { border-color: var(--film-muted); color: var(--amber); }
 .chip:disabled { cursor: default; opacity: .55; }
 .chip.done { background: #eaf3ed; border-color: #b9d6c3; color: var(--ok); opacity: 1; }
 .chip.rehearsed { background: var(--paper-2); border-color: var(--paper-line); color: var(--ink); opacity: 1; }
@@ -469,6 +481,30 @@ button.thumb:hover { border-color: #a9a69c; }
 .toast.show { opacity: 1; transform: none; }
 .toast.bad { background: var(--grease); color: #fff; }
 
+/* Confirmation dialog: paper sheet lifted off the page, same float as the toast. */
+.confirm {
+  width: min(420px, calc(100vw - 32px));
+  padding: 22px 22px 18px;
+  border: 1px solid var(--paper-line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+}
+.confirm::backdrop { background: rgba(18, 18, 18, .45); }
+.confirm[open] { animation: confirm-in .22s var(--ease-out); }
+.confirm[open]::backdrop { animation: fade-in .22s var(--ease-out); }
+@keyframes confirm-in { from { opacity: 0; transform: translateY(8px); } }
+@keyframes fade-in { from { opacity: 0; } }
+.confirm-title { font-size: 17px; font-weight: 650; letter-spacing: -.005em; }
+.confirm-body { margin-top: 8px; font-size: 14px; line-height: 1.5; color: var(--graphite); text-wrap: pretty; }
+.confirm-body:empty { display: none; }
+.confirm-type { margin-top: 16px; }
+.confirm-type[hidden] { display: none; }
+.confirm-type span { color: var(--ink); font-weight: 500; }
+.confirm-type input { width: 100%; min-width: 0; font: 600 14px ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .08em; text-transform: uppercase; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+
 @keyframes develop {
   0% { filter: brightness(.04) contrast(1.8) blur(5px); }
   55% { filter: brightness(.7) contrast(1.25) blur(1px); }
@@ -487,6 +523,7 @@ button.thumb:hover { border-color: #a9a69c; }
   .run-item { flex: none; width: auto; margin: 0; border-top: 0; padding: 8px 10px; scroll-snap-align: start; }
   .runs { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); }
   .setup { padding: 10px 0 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+  .setup .rail-btn + .rail-btn { margin: 0 0 0 -8px; }
   .setup h2, .setup .rail-hint, .setup li .sub, .setup li > :nth-child(3) { display: none; }
   .setup ul { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; }
   .setup li { display: flex; gap: 6px; }
@@ -502,7 +539,27 @@ button.thumb:hover { border-color: #a9a69c; }
 @media (max-width: 520px) {
   .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .actions { width: 100%; }
-  .actions .btn { flex: 1; justify-content: center; }
+  .actions .btn { flex: 1 1 auto; justify-content: center; }
+}
+/* ---------- Sign-in page (PANEL_PASSWORD) ---------- */
+.login-page { grid-template-columns: var(--rail) minmax(0, 1fr); }
+.login-rail { grid-template-rows: auto; }
+.login-sheet { display: grid; align-items: center; min-height: 100vh; padding: 48px 56px; }
+.login-form { display: grid; gap: 0; width: min(380px, 100%); }
+.login-form h1 { font-size: 26px; }
+.login-lede { margin-top: 10px; font-size: 14px; line-height: 1.55; color: var(--graphite); text-wrap: pretty; }
+.login-lede code { font: 12.5px ui-monospace, "SF Mono", Menlo, monospace; color: var(--ink); background: var(--paper-2); border: 1px solid var(--paper-line); border-radius: 4px; padding: 0 4px; }
+.login-field { margin-top: 28px; }
+.login-field span { color: var(--ink); font-weight: 500; }
+.login-field input { width: 100%; min-width: 0; padding: 10px 12px; font-size: 15px; }
+.login-field input[aria-invalid="true"] { border-color: var(--grease); }
+.login-field input[aria-invalid="true"]:focus { box-shadow: 0 0 0 3px rgba(211, 48, 31, .12); }
+.login-msg { min-height: 1.4em; padding: 6px 0 0; }
+.login-submit { justify-content: center; margin-top: 10px; padding: 11px 16px; font-size: 15px; }
+.login-note { margin-top: 14px; font-size: var(--meta); color: var(--graphite); }
+@media (max-width: 900px) {
+  .login-page { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .login-sheet { min-height: 0; align-items: start; padding: 40px 20px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

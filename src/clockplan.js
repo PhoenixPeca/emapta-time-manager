@@ -6,6 +6,8 @@ import { DATA_DIR, TIMEZONE, writeJsonAtomic } from './config.js';
 
 const FILE = path.join(DATA_DIR, 'clock-plan.json');
 export const WINDOW_DAYS = 14; // today plus the next 14 days
+// Days, runs and screenshots older than this are deleted by the daily cleanup.
+export const RETAIN_DAYS = 14;
 // A clock action that failed before anything was pressed is tried again (still inside the grace
 // period), up to this many attempts in total, this many minutes apart.
 export const MAX_ACTION_ATTEMPTS = 3;
@@ -27,7 +29,7 @@ export function loadPlan() {
   try {
     const saved = JSON.parse(fs.readFileSync(FILE, 'utf8'));
     // Time zone and warm-up timing are fixed by the code, not by an older saved plan.
-    return { ...DEFAULTS, ...saved, timezone: TIMEZONE, warmupMinutes: DEFAULTS.warmupMinutes, times: { ...DEFAULTS.times, ...saved.times }, days: saved.days || {}, reviewedWeeks: saved.reviewedWeeks || {} };
+    return { ...DEFAULTS, ...saved, timezone: TIMEZONE, warmupMinutes: DEFAULTS.warmupMinutes, times: { ...DEFAULTS.times, ...saved.times }, days: saved.days || {}, reviewedWeeks: saved.reviewedWeeks || {}, autoWeekdays: saved.autoWeekdays === true };
   } catch {
     return structuredClone(DEFAULTS);
   }
@@ -90,8 +92,12 @@ const ACTION_KEY = { in: 'clock-in', out: 'clock-out' };
 /**
  * Enable or disable one action on one day. Only days in the window, and never an action
  * that already ran or whose time (plus grace) has passed today.
+ *
+ * `by` says who decided: 'hand' (a day switched in the calendar) makes the day yours, and
+ * auto-schedule never touches it again; 'preset' (Weekdays / Clear) hands the day back to
+ * auto-schedule.
  */
-export function setDay(plan, date, changes, now = new Date()) {
+export function setDay(plan, date, changes, now = new Date(), { by = 'hand' } = {}) {
   const dates = windowDates(plan, now);
   if (!dates.includes(date)) throw Object.assign(new Error(`${date} is outside the next ${WINDOW_DAYS} days`), { code: 'BAD' });
   const { date: today, minutes } = zonedNow(plan.timezone, now);
@@ -104,9 +110,66 @@ export function setDay(plan, date, changes, now = new Date()) {
     }
     day[which] = changes[which];
   }
+  if (by === 'hand') day.manual = true;
+  else delete day.manual;
+  delete day.auto;
   plan.days[date] = day;
   markReviewed(plan, date, now);
   return day;
+}
+
+// ---- Auto-schedule ---------------------------------------------------------------------------
+// When on, every weekday with no Philippine or Australian holiday gets both actions switched on.
+// Weekends and holidays are left alone for people to decide, as is any day changed by hand.
+// It acts only on days whose year's holiday list has been loaded (an unknown holiday must never
+// be clocked), and never switches on an action today whose warm-up has already begun.
+export const AUTO_COUNTRIES = ['PH', 'AU'];
+
+/** Whether a day is a working day for auto-schedule, or why not (for display). */
+export function autoVerdict(date, holidays) {
+  const wd = weekday(date);
+  if (wd === 0 || wd === 6) return { working: false, reason: 'weekend' };
+  if (!holidays?.fetchedAt || !(holidays.years || []).includes(date.slice(0, 4))) return { working: false, reason: 'unknown', unknown: true };
+  const hol = (holidays.holidays || []).find((h) => h.date === date && AUTO_COUNTRIES.includes(h.country));
+  if (hol) return { working: false, reason: `${hol.country} holiday: ${hol.name}` };
+  return { working: true };
+}
+
+/**
+ * Apply auto-schedule to the window. Changes `plan` in place.
+ * @returns {{date:string, which:'in'|'out', on:boolean}[]} what changed
+ */
+export function autoSchedule(plan, holidays, now = new Date()) {
+  if (!plan.autoWeekdays) return [];
+  const { date: today, minutes } = zonedNow(plan.timezone, now);
+  const changes = [];
+  for (const date of windowDates(plan, now)) {
+    const day = plan.days[date] || { in: false, out: false, results: {} };
+    if (day.manual) continue;
+    const verdict = autoVerdict(date, holidays);
+    if (verdict.unknown) continue;
+    let touched = false;
+    for (const which of ['in', 'out']) {
+      if (day.results?.[which]) continue;
+      if (verdict.working && !day[which]) {
+        // Today: only while the action and its warm-up are still ahead.
+        if (date === today && minutes >= toMinutes(plan.times[which]) - plan.warmupMinutes) continue;
+        day[which] = true;
+        changes.push({ date, which, on: true });
+        touched = true;
+      } else if (!verdict.working && day[which] && day.auto) {
+        // A day auto-schedule switched on that has since become a holiday.
+        day[which] = false;
+        changes.push({ date, which, on: false });
+        touched = true;
+      }
+    }
+    if (touched) {
+      day.auto = true;
+      plan.days[date] = day;
+    }
+  }
+  return changes;
 }
 
 export function setTimes(plan, times) {
@@ -118,10 +181,19 @@ export function setTimes(plan, times) {
   if (toMinutes(plan.times.in) >= toMinutes(plan.times.out)) throw Object.assign(new Error('Clock-in must be earlier than clock-out'), { code: 'BAD' });
 }
 
-/** Drop days more than 31 days old. */
+/** Drop days (and week confirmations) more than RETAIN_DAYS old. Returns how many days went. */
 export function prunePlan(plan, now = new Date()) {
-  const cutoff = addDays(zonedNow(plan.timezone, now).date, -31);
-  for (const date of Object.keys(plan.days)) if (date < cutoff) delete plan.days[date];
+  const cutoff = addDays(zonedNow(plan.timezone, now).date, -RETAIN_DAYS);
+  let removed = 0;
+  for (const date of Object.keys(plan.days)) {
+    if (date < cutoff) {
+      delete plan.days[date];
+      removed += 1;
+    }
+  }
+  // A week is kept while any of its days is.
+  for (const start of Object.keys(plan.reviewedWeeks || {})) if (addDays(start, 6) < cutoff) delete plan.reviewedWeeks[start];
+  return removed;
 }
 
 /**

@@ -158,6 +158,37 @@ export function clearRuns() {
   return gone.length;
 }
 
+/**
+ * Delete finished runs (with their logs and screenshots) that ended before `cutoffMs`, and any
+ * leftover screenshot folder of a run no longer listed that is that old. A run in progress is
+ * never touched. Returns the ids removed.
+ */
+export function pruneRuns(cutoffMs) {
+  const runs = list();
+  const old = (r) => !inProgress(r) && Date.parse(r.endedAt || r.startedAt) < cutoffMs;
+  const gone = runs.filter(old).map((r) => r.id);
+  if (gone.length) {
+    fs.writeFileSync(COUNTER_FILE, JSON.stringify({ lastId: lastId() }));
+    writeDisk(runs.filter((r) => !old(r)));
+    for (const id of gone) removeShots(id);
+    events.emit('history', { deleted: gone });
+  }
+  const listed = new Set(runs.filter((r) => !old(r)).map((r) => r.id));
+  let names = [];
+  try {
+    names = fs.readdirSync(SHOTS_DIR);
+  } catch {
+    /* no screenshots yet */
+  }
+  for (const name of names) {
+    const m = /^run-(\d+)$/.exec(name);
+    if (!m || listed.has(Number(m[1]))) continue;
+    const dir = path.join(SHOTS_DIR, name);
+    if (fs.statSync(dir).mtimeMs < cutoffMs) fs.rmSync(dir, { recursive: true, force: true });
+  }
+  return gone;
+}
+
 /** True while a run is going on in this process or in another one (panel or command line). */
 export const isRunning = () => Boolean(current) || Boolean(lockOwner());
 
@@ -191,6 +222,30 @@ export function waitForIdle(ms) {
     }, ms);
     events.on('idle', done);
   });
+}
+
+// Kept by a full reset: the panel's sign-in key (so you stay signed in) and a hand-written
+// site profile (adapter settings, not data). Everything else in data/ is removed.
+export const KEEP_ON_RESET = new Set(['panel-secret', 'site.json']);
+
+/**
+ * Erase everything the app has stored: runs, logs, screenshots, the clock calendar and its times,
+ * schedule settings, holidays, reminders and the MyEmapta browser session. Run ids start at 1
+ * again. Refused while a run is in progress (here or from the command line).
+ * @returns {string[]} the names removed from the data folder
+ */
+export function resetApp() {
+  if (isRunning()) throw Object.assign(new Error('A run is in progress. Wait for it to finish, then reset.'), { code: 'BUSY' });
+  const ids = list().map((r) => r.id);
+  const removed = [];
+  for (const name of fs.readdirSync(DATA_DIR)) {
+    if (KEEP_ON_RESET.has(name)) continue;
+    fs.rmSync(path.join(DATA_DIR, name), { recursive: true, force: true });
+    removed.push(name);
+  }
+  fs.mkdirSync(SHOTS_DIR, { recursive: true });
+  events.emit('history', { deleted: ids });
+  return removed;
 }
 
 export function resetSession() {

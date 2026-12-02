@@ -2,23 +2,26 @@ import cron from 'node-cron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config, DATA_DIR, loadSettings, saveSettings, TIMEZONE, writeJsonAtomic } from './config.js';
-import { abortRun, currentRun, getRun, isRunning, startRun } from './runner.js';
+import { abortRun, currentRun, getRun, isRunning, pruneRuns, startRun } from './runner.js';
 import { ACTIONS, liveAllowed } from './shift.js';
 import {
   addDays,
+  autoSchedule,
   dueNow,
   loadPlan,
   MAX_ACTION_ATTEMPTS,
   minutesToNextAction,
   prunePlan,
   reminderDue,
+  RETAIN_DAYS,
   RETRY_DELAY_MINUTES,
   savePlan,
   toMinutes,
   zonedNow,
 } from './clockplan.js';
 import { sendPushover } from './pushover.js';
-import { lastWeeklyAttempt, markWeeklyAttempt, weeklyFetchDue } from './holidays.js';
+import { pruneBrowserFiles } from './health.js';
+import { lastWeeklyAttempt, loadHolidays, markWeeklyAttempt, weeklyFetchDue } from './holidays.js';
 
 // Every schedule here runs on Philippine time (TIMEZONE, Asia/Manila), never the host's zone.
 
@@ -112,7 +115,6 @@ export async function calendarTick(now = new Date()) {
   ticking = true;
   try {
     const plan = loadPlan();
-    prunePlan(plan, now);
     const due = dueNow(plan, now);
 
     if (isRunning()) {
@@ -331,6 +333,63 @@ export function schedulerHealth(now = Date.now()) {
   };
 }
 
+// ---- Daily upkeep ----------------------------------------------------------------------------
+// Once per Manila day (at startup, then at the first tick after midnight): delete runs, logs,
+// screenshots and calendar days older than RETAIN_DAYS. Auto-schedule is applied whenever the
+// day, the holiday list or the setting changes. Both are quick, synchronous file work.
+let cleanedOn = null;
+let autoKey = null;
+
+export function cleanup(now = new Date()) {
+  const cutoffDate = addDays(zonedNow(TIMEZONE, now).date, -RETAIN_DAYS);
+  // Runs: anything that ended before the start of the cutoff day (Manila).
+  const runs = pruneRuns(Date.parse(`${cutoffDate}T00:00:00+08:00`));
+  const plan = loadPlan();
+  const days = prunePlan(plan, now);
+  if (days) savePlan(plan);
+  const sent = loadSent();
+  const before = Object.keys(sent).length;
+  for (const k of Object.keys(sent)) if (addDays(k.slice(0, 10), 6) < cutoffDate) delete sent[k];
+  if (Object.keys(sent).length !== before) writeJsonAtomic(SENT_FILE, sent);
+  if (runs.length || days) console.log(`Daily cleanup: removed ${runs.length} run(s) and ${days} calendar day(s) older than ${RETAIN_DAYS} days`);
+  const freedMB = pruneBrowserFiles({ isRunning });
+  return { runs, days, freedMB };
+}
+
+/** Apply auto-schedule now and save. Returns what changed. */
+export function applyAutoSchedule(now = new Date()) {
+  const plan = loadPlan();
+  const changes = autoSchedule(plan, loadHolidays(), now);
+  if (changes.length) {
+    savePlan(plan);
+    const on = [...new Set(changes.filter((c) => c.on).map((c) => c.date))];
+    const off = [...new Set(changes.filter((c) => !c.on).map((c) => c.date))];
+    console.log(`Auto-schedule:${on.length ? ` switched on ${on.join(', ')}` : ''}${off.length ? ` switched off ${off.join(', ')} (now a holiday)` : ''}`);
+  }
+  return changes;
+}
+
+export function upkeep(now = new Date()) {
+  const { date } = zonedNow(TIMEZONE, now);
+  if (cleanedOn !== date) {
+    cleanedOn = date;
+    try {
+      cleanup(now);
+    } catch (e) {
+      console.error(`Daily cleanup: ${e.message}`);
+    }
+  }
+  const key = `${date}|${loadHolidays().fetchedAt}|${loadPlan().autoWeekdays}`;
+  if (key !== autoKey) {
+    autoKey = key;
+    try {
+      applyAutoSchedule(now);
+    } catch (e) {
+      console.error(`Auto-schedule: ${e.message}`);
+    }
+  }
+}
+
 let clockTimer = null;
 export function initScheduler() {
   applySchedule(loadSettings().schedule);
@@ -342,6 +401,7 @@ export function initScheduler() {
   }
   const tick = () => {
     lastTickAt = Date.now();
+    upkeep();
     reminderTick().catch((e) => console.error(`Reminder: ${e.message}`));
     calendarTick().catch((e) => console.error(`Calendar: ${e.message}`));
   };

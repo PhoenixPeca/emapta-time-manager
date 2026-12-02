@@ -63,9 +63,61 @@ function toast(msg, bad = false) {
   toast.timer = setTimeout(() => (t.className = 'toast'), 4200);
 }
 
+/**
+ * Ask before doing something consequential. Resolves true only when the named action is chosen;
+ * Escape, Cancel or a click outside the sheet resolve false. Cancel holds focus, so a stray Enter
+ * never confirms. `danger` paints the confirm button red: for actions on the real account or
+ * that can't be undone. `typeWord` asks for that word to be typed before the button unlocks.
+ */
+function confirmAction({ title, body = '', confirm, danger = false, typeWord = null }) {
+  const dlg = $('confirm');
+  if (dlg.open) dlg.close('cancel');
+  $('confirm-title').textContent = title;
+  $('confirm-body').textContent = body;
+  const ok = $('confirm-ok');
+  ok.textContent = confirm;
+  ok.className = `btn ${danger ? 'danger' : 'primary'}`;
+  const typed = $('confirm-type-input');
+  $('confirm-type').hidden = !typeWord;
+  typed.value = '';
+  const matches = () => !typeWord || typed.value.trim().toUpperCase() === typeWord;
+  ok.disabled = !matches();
+  typed.oninput = () => (ok.disabled = !matches());
+  // Enter in the field confirms only when the word is right (a form's Enter would press Cancel).
+  typed.onkeydown = (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    if (matches()) dlg.close('ok');
+  };
+  if (typeWord) $('confirm-type-label').textContent = `Type ${typeWord} to confirm`;
+  dlg.returnValue = 'cancel';
+  return new Promise((resolve) => {
+    dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok' && matches()), { once: true });
+    dlg.showModal();
+    (typeWord ? typed : $('confirm-cancel')).focus();
+  });
+}
+
+// A click on the backdrop (outside the sheet) dismisses, like Escape.
+$('confirm').addEventListener('click', (e) => {
+  if (e.target !== e.currentTarget) return;
+  const r = e.currentTarget.getBoundingClientRect();
+  const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+  if (!inside) e.currentTarget.close('cancel');
+});
+
+/** Session ended (expired, password changed, signed out elsewhere): back to the sign-in page. */
+function toSignIn() {
+  location.replace(`/login?next=${encodeURIComponent(location.pathname)}${location.hash}`);
+}
+
 async function api(path, opts = {}) {
   const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
   const body = await res.json().catch(() => ({}));
+  if (res.status === 401 && body.signIn) {
+    toSignIn();
+    throw new Error('Signed out. Sign in again to continue.');
+  }
   if (!res.ok) throw new Error(body.error || res.statusText);
   return body;
 }
@@ -93,16 +145,24 @@ function renderRuns() {
 function renderSetup() {
   const c = state.config;
   if (!c) return;
-  const row = (ok, label, sub, test) => `<li>
-      <span class="${ok ? 'ok' : 'no'}">${icon(ok ? 'check' : 'x')}</span>
+  const row = (ok, label, sub, test, always = false) => `<li>
+      <span class="${ok === null ? 'wait' : ok ? 'ok' : 'no'}">${icon(ok === null ? 'dash' : ok ? 'check' : 'x')}</span>
       <span>${label}</span>
-      ${test && ok ? `<button class="rail-btn small" type="button" data-test="${test}">Test</button>` : '<span></span>'}
+      ${test && (ok || always) ? `<button class="rail-btn small" type="button" data-test="${test}">Test</button>` : '<span></span>'}
       <span class="sub">${esc(sub)}</span>
     </li>`;
+  const h = state.health;
+  const b = h?.browser;
+  const chrome = !b || b.ok === null
+    ? row(null, 'Chrome', b?.checking ? 'Checking…' : 'Not checked yet', 'browser', true)
+    : row(b.ok, 'Chrome', b.ok ? `Working · checked ${ago(b.checkedAt)}` : `Failing: ${b.error || 'unknown error'}`, 'browser', true);
+  const disk = h?.disk?.freeMB != null ? row(!h.disk.low, 'Disk', `${h.disk.freeMB >= 1024 ? `${(h.disk.freeMB / 1024).toFixed(1)} GB` : `${h.disk.freeMB} MB`} free${h.disk.low ? ' · running low' : ''}`) : '';
   $('setup').innerHTML = [
     row(c.emapta.ready, 'MyEmapta', c.emapta.ready ? c.emapta.username : 'Not set in .env'),
     row(c.imap.ready, 'Mailbox', c.imap.ready ? `${c.imap.user} @ ${c.imap.host}` : 'Not set in .env', 'imap'),
     row(c.pushover.ready, 'Pushover', c.pushover.ready ? 'Configured' : 'Not set in .env', 'pushover'),
+    chrome,
+    disk,
   ].join('');
 }
 
@@ -113,6 +173,7 @@ function renderHeader(run) {
   runBtn.classList.toggle('busy', state.running);
   runBtn.querySelector('span').textContent = state.running ? 'Running…' : 'Screenshot';
   $('reset-session').disabled = state.running;
+  $('reset-app').disabled = state.running;
 
   const s = state.schedule;
   $('next-run').textContent =
@@ -269,7 +330,8 @@ async function refresh() {
     const s = await api('/api/state');
     const newest = s.runs[0]?.id;
     const followNewest = state.selected == null || state.selected === state.runs[0]?.id;
-    Object.assign(state, { runs: s.runs, running: s.running, nextRun: s.nextRun });
+    Object.assign(state, { runs: s.runs, running: s.running, nextRun: s.nextRun, health: s.health });
+    renderSetup();
     const keep = state.runs.some((r) => r.id === state.selected);
     const target = followNewest || !keep ? newest ?? null : state.selected;
     if (target === state.selected) {
@@ -291,7 +353,8 @@ function select(id) {
 /* ---------- Data ---------- */
 async function load() {
   const s = await api('/api/state');
-  Object.assign(state, { runs: s.runs, steps: s.steps, running: s.running, nextRun: s.nextRun, schedule: s.schedule, config: s.config, unlocked: s.clockActionsUnlocked });
+  $('sign-out').hidden = !s.signIn;
+  Object.assign(state, { runs: s.runs, steps: s.steps, running: s.running, nextRun: s.nextRun, schedule: s.schedule, config: s.config, unlocked: s.clockActionsUnlocked, health: s.health });
   for (const r of s.runs) for (const st of r.steps) if (st.shot) developed.add(`${r.id}:${st.key}:${st.shot}`);
   fillSchedule();
   select(state.runs[0]?.id ?? null);
@@ -299,6 +362,9 @@ async function load() {
 
 function listen() {
   const es = new EventSource('/api/events');
+  // The stream drops on restarts too; it reconnects by itself. If the session has ended, it never
+  // will, so ask the server once whether we are still signed in (api() redirects if not).
+  es.onerror = () => api('/api/state').catch(() => {});
   es.onmessage = (e) => {
     const { run, running, nextRun, history } = JSON.parse(e.data);
     state.running = running;
@@ -459,10 +525,11 @@ function renderCalendar() {
     const day = cal.days[d] || { in: false, out: false, results: {} };
     const hols = holidaysOn(d);
     const [, m, dd] = d.split('-');
+    const owner = inWindow && cal.autoWeekdays ? (day.manual ? 'Set by hand. Auto-schedule leaves this day alone.' : day.auto ? 'Switched on by auto-schedule.' : '') : '';
     const cls = ['day', inWindow ? '' : 'outside', dow(d) % 6 === 0 ? 'weekend' : '', d === cal.today ? 'today' : '', d < cal.today ? 'past' : '']
       .filter(Boolean)
       .join(' ');
-    cells.push(`<li class="${cls}">
+    cells.push(`<li class="${cls}"${owner ? ` title="${owner}"` : ''}>
       <div class="day-head"><span class="day-code">${MONTHS[Number(m) - 1]} ${dd}</span><span class="day-dow">${d === cal.today ? 'Today' : DOW[dow(d)]}</span></div>
       <ul class="day-hols">${hols
         .map((h) => `<li title="${esc(h.type)}"><span class="hol-tag ${h.country.toLowerCase()}">${esc(h.country)}</span><span class="name">${esc(h.name)}</span></li>`)
@@ -492,6 +559,18 @@ function renderCalendar() {
     ? `Holidays ${years} · Updated ${ago(cal.holidaysFetchedAt)}${crossesYear ? ` · ${cal.dates.at(-1).slice(0, 4)} not yet published` : ''}`
     : 'Holidays not loaded';
   $('cal-hol-meta').title = 'From MyEmapta Knowledge Center. Updates every Monday at 12:00 PM.';
+
+  const auto = $('cal-auto');
+  auto.checked = cal.autoWeekdays;
+  auto.closest('label').classList.toggle('on', cal.autoWeekdays);
+  const note = $('cal-auto-note');
+  note.hidden = !cal.autoWeekdays;
+  if (cal.autoWeekdays) {
+    const waiting = cal.autoWaiting.filter((d) => dow(d) % 6 !== 0);
+    note.textContent = waiting.length
+      ? `Auto-schedule on · ${waiting.length} weekday${waiting.length === 1 ? '' : 's'} left for you until ${cal.holidaysFetchedAt ? `the ${[...new Set(waiting.map((d) => d.slice(0, 4)))].join(', ')} holiday list is published` : 'holidays are loaded'}`
+      : 'Auto-schedule on · Weekdays without a PH or AU holiday. Days you change stay as you set them.';
+  }
 }
 
 $('cal-grid').addEventListener('click', async (e) => {
@@ -519,6 +598,12 @@ $('cal-confirm').addEventListener('click', async () => {
 });
 
 $('cal-weekdays').addEventListener('click', async () => {
+  const ok = await confirmAction({
+    title: 'Schedule every weekday?',
+    body: `Turns on clock-in and clock-out for Monday to Friday over the next two weeks, skipping Philippine holidays. Weekends and holidays are turned off, replacing any days you set by hand.${cal?.autoWeekdays ? ' Every day goes back to auto-schedule.' : ''}`,
+    confirm: 'Schedule weekdays',
+  });
+  if (!ok) return;
   try {
     cal = await api('/api/calendar/preset', { method: 'POST', body: JSON.stringify({ preset: 'weekdays' }) });
     renderCalendar();
@@ -528,8 +613,28 @@ $('cal-weekdays').addEventListener('click', async () => {
   }
 });
 
+$('cal-auto').addEventListener('change', async (e) => {
+  const on = e.target.checked;
+  e.target.disabled = true;
+  try {
+    cal = await api('/api/calendar/auto', { method: 'PUT', body: JSON.stringify({ on }) });
+    renderCalendar();
+    toast(on ? (cal.autoChanged ? `Auto-schedule on · ${cal.autoChanged} clock action${cal.autoChanged === 1 ? '' : 's'} added` : 'Auto-schedule on') : 'Auto-schedule off · Scheduled days stay as they are');
+  } catch (err) {
+    e.target.checked = !on;
+    toast(err.message, true);
+  } finally {
+    e.target.disabled = false;
+  }
+});
+
 $('cal-clear').addEventListener('click', async () => {
-  if (!window.confirm('Clear all scheduled clock-ins and clock-outs?')) return;
+  const ok = await confirmAction({
+    title: 'Clear the calendar?',
+    body: `Turns off every clock-in and clock-out over the next two weeks. Nothing will be clocked until you schedule days again.${cal?.autoWeekdays ? ' Auto-schedule is switched off too, so the calendar stays empty.' : ''}`,
+    confirm: 'Clear calendar',
+  });
+  if (!ok) return;
   try {
     cal = await api('/api/calendar/preset', { method: 'POST', body: JSON.stringify({ preset: 'clear' }) });
     renderCalendar();
@@ -572,7 +677,13 @@ function forget(ids) {
 
 $('delete-run').addEventListener('click', async () => {
   const id = state.selected;
-  if (id == null || !window.confirm(`Delete run ${id}?`)) return;
+  if (id == null) return;
+  const ok = await confirmAction({
+    title: `Delete run ${id}?`,
+    body: 'Its log and screenshots are removed for good.',
+    confirm: `Delete run ${id}`,
+  });
+  if (!ok) return;
   try {
     await api(`/api/runs/${id}`, { method: 'DELETE' });
     forget([id]);
@@ -584,7 +695,13 @@ $('delete-run').addEventListener('click', async () => {
 
 $('clear-runs').addEventListener('click', async () => {
   const n = state.runs.filter((r) => r.status !== 'running').length;
-  if (!n || !window.confirm(`Delete all ${n} runs? This can't be undone.`)) return;
+  if (!n) return;
+  const ok = await confirmAction({
+    title: `Delete all ${n} run${n === 1 ? '' : 's'}?`,
+    body: "Every log and screenshot in the history is removed. A run in progress is kept. This can't be undone.",
+    confirm: `Delete ${n} run${n === 1 ? '' : 's'}`,
+  });
+  if (!ok) return;
   try {
     const out = await api('/api/runs', { method: 'DELETE' });
     forget(state.runs.filter((r) => r.status !== 'running').map((r) => r.id));
@@ -615,7 +732,16 @@ document.querySelector('.shift-bar').addEventListener('click', async (e) => {
   if (!btn || btn.disabled) return;
   const action = btn.dataset.action;
   const live = btn.hasAttribute('data-live');
-  if (live && !window.confirm(`${action === 'clock-in' ? 'Clock in' : 'Clock out'} on MyEmapta now?`)) return;
+  const verb = action === 'clock-in' ? 'Clock in' : 'Clock out';
+  if (live) {
+    const ok = await confirmAction({
+      title: `${verb} on MyEmapta now?`,
+      body: `This presses the real ${verb} button and records the time on your attendance. It can't be undone from here.`,
+      confirm: `${verb} now`,
+      danger: true,
+    });
+    if (!ok) return;
+  }
   try {
     await api('/api/run', { method: 'POST', body: JSON.stringify({ action, live }) });
   } catch (err) {
@@ -635,6 +761,12 @@ $('run-now').addEventListener('click', async () => {
 });
 
 $('reset-session').addEventListener('click', async () => {
+  const ok = await confirmAction({
+    title: 'Sign out of MyEmapta?',
+    body: 'The saved session is cleared. The next run signs in from scratch and waits for a new 2FA code by email.',
+    confirm: 'Reset session',
+  });
+  if (!ok) return;
   try {
     await api('/api/session/reset', { method: 'POST' });
     toast('Session reset');
@@ -643,19 +775,59 @@ $('reset-session').addEventListener('click', async () => {
   }
 });
 
+$('reset-app').addEventListener('click', async () => {
+  const ok = await confirmAction({
+    title: 'Reset the whole app?',
+    body: "Deletes every run with its logs and screenshots, the calendar and its clock times, the schedule settings, saved holidays and the MyEmapta sign-in. The next run signs in from scratch with a new 2FA code. Your .env settings and the panel password stay. This can't be undone.",
+    confirm: 'Reset everything',
+    danger: true,
+    typeWord: 'RESET',
+  });
+  if (!ok) return;
+  try {
+    await api('/api/reset-app', { method: 'POST', body: JSON.stringify({ confirm: 'RESET' }) });
+    sessionStorage.setItem('etm-toast', 'App reset. Everything is back to a fresh start.');
+    location.reload();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$('sign-out').addEventListener('click', async () => {
+  const ok = await confirmAction({
+    title: 'Sign out of the panel?',
+    body: 'This browser will need the panel password again. Scheduled clock-ins and clock-outs keep running.',
+    confirm: 'Sign out',
+  });
+  if (!ok) return;
+  await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' } }).catch(() => {});
+  location.replace('/login');
+});
+
 $('setup').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-test]');
   if (!btn) return;
+  const kind = btn.dataset.test;
   btn.disabled = true;
   btn.textContent = 'Testing…';
   try {
-    const out = await api(`/api/test/${btn.dataset.test}`, { method: 'POST' });
-    toast(btn.dataset.test === 'imap' ? `Mailbox connected · ${out.messages} messages` : 'Test notification sent');
+    const out = await api(`/api/test/${kind}`, { method: 'POST' });
+    if (out.health) state.health = out.health;
+    toast(
+      kind === 'imap'
+        ? `Mailbox connected · ${out.messages} messages`
+        : kind === 'browser'
+          ? `Chrome ${out.version} working · ${(out.ms / 1000).toFixed(1)} s${out.site ? ` · MyEmapta ${out.site.ok ? 'reachable' : `unreachable (${out.site.error || `HTTP ${out.site.status}`})`}` : ''}`
+          : 'Test notification sent',
+      kind === 'browser' && out.site && !out.site.ok,
+    );
   } catch (err) {
     toast(err.message, true);
+    if (kind === 'browser') state.health = await api('/api/state').then((s) => s.health).catch(() => state.health);
   } finally {
     btn.disabled = false;
     btn.textContent = 'Test';
+    if (kind === 'browser') renderSetup();
   }
 });
 
@@ -681,6 +853,17 @@ $('frame-cap').addEventListener('click', (e) => {
   renderStrip(run);
 });
 
+// Chrome and disk status change on the server's own schedule; keep the rail current.
+setInterval(() => {
+  if (document.hidden) return;
+  api('/api/state')
+    .then((s) => {
+      state.health = s.health;
+      renderSetup();
+    })
+    .catch(() => {});
+}, 120000);
+
 // Keep elapsed timers honest while a run is live.
 setInterval(() => {
   if (!state.running) return;
@@ -693,4 +876,9 @@ setInterval(() => {
 }, 1000);
 
 if (location.hash === '#calendar') setView('calendar');
+const carried = sessionStorage.getItem('etm-toast');
+if (carried) {
+  sessionStorage.removeItem('etm-toast');
+  setTimeout(() => toast(carried), 300);
+}
 load().then(listen).catch((err) => toast(`Server unavailable · ${err.message}`, true));

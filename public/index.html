@@ -31,6 +31,8 @@
       <h2 id="setup-h" class="edge">Connections</h2>
       <ul id="setup"></ul>
       <button class="rail-btn" id="reset-session" type="button" title="Sign out of MyEmapta. The next run signs in again with a new 2FA code.">Reset session</button>
+      <button class="rail-btn" id="reset-app" type="button" title="Delete all runs, screenshots, the calendar, settings and the MyEmapta sign-in">Reset app</button>
+      <button class="rail-btn" id="sign-out" type="button" hidden title="Sign this browser out of the panel">Sign out of panel</button>
     </section>
   </aside>
 
@@ -45,8 +47,13 @@
         <div class="title">
           <h1 id="cal-h">Calendar <span class="mode-tag" id="cal-mode"></span></h1>
           <p class="outcome" id="cal-next"></p>
+          <p class="cal-auto-note" id="cal-auto-note" hidden></p>
         </div>
         <div class="actions">
+          <label class="btn ghost auto-toggle" title="Switch on clock-in and clock-out for every weekday without a Philippine or Australian holiday. Weekends, holidays and days you change by hand are left to you.">
+            <input type="checkbox" id="cal-auto">
+            <span>Auto-schedule</span>
+          </label>
           <button class="btn ghost" type="button" id="cal-confirm" title="Confirm next week as scheduled. Stops the weekly reminders."></button>
           <button class="btn ghost" type="button" id="cal-weekdays" title="Monday to Friday, skipping Philippine holidays">Weekdays</button>
           <button class="btn ghost" type="button" id="cal-clear">Clear</button>
@@ -152,6 +159,20 @@
     </details>
   </main>
 
+  <dialog class="confirm" id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+    <form method="dialog">
+      <h2 class="confirm-title" id="confirm-title"></h2>
+      <p class="confirm-body" id="confirm-body"></p>
+      <label class="field confirm-type" id="confirm-type" hidden>
+        <span id="confirm-type-label"></span>
+        <input id="confirm-type-input" autocomplete="off" autocapitalize="characters" spellcheck="false">
+      </label>
+      <div class="confirm-actions">
+        <button class="btn ghost" value="cancel" id="confirm-cancel">Cancel</button>
+        <button class="btn primary" value="ok" id="confirm-ok"></button>
+      </div>
+    </form>
+  </dialog>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="app.js" type="module"></script>
 </body>

@@ -27,7 +27,7 @@ export const config = {
   // Link opened from reminder notifications.
   panelUrl: env.PANEL_URL || `http://localhost:${env.PANEL_PORT || 4317}/#calendar`,
   host: env.HOST || '127.0.0.1',
-  // Optional: protects the panel with HTTP Basic auth (any username, this password).
+  // Optional: puts the panel behind a sign-in page (src/panel-auth.js).
   panelPassword: env.PANEL_PASSWORD || '',
   emapta: {
     url: env.EMAPTA_URL || 'https://hcm.my.emapta.com/#/dashboard',

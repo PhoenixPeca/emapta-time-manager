@@ -15,7 +15,7 @@ docker compose exec emapta-time-manager node src/cli.js   # one run from the ter
 
 - The container restarts by itself (`restart: unless-stopped`), so a schedule set in the panel keeps firing after reboots.
 - Runs, screenshots and the logged-in browser session live in the `emapta-data` volume. They survive rebuilds, so later runs can skip login and 2FA. `docker compose down -v` deletes them.
-- The panel is published on `127.0.0.1` only. On a remote server, reach it with `ssh -L 4317:localhost:4317 your-server`. To publish the port instead, set `PANEL_PASSWORD` in `.env` first and change the port mapping in `compose.yaml`; the panel has no other login.
+- The panel is published on `127.0.0.1` only. On a remote server, reach it with `ssh -L 4317:localhost:4317 your-server`. To publish the port instead, set `PANEL_PASSWORD` in `.env` first and change the port mapping in `compose.yaml`. The panel then opens on a sign-in page.
 - **Every schedule runs on Philippine time (Asia/Manila, UTC+8), whatever the host's own time zone is.** The calendar, the screenshot schedule, the weekly holiday fetch and the reminders all name the zone in code, and the panel shows every time in Manila time wherever you open it. The host only needs a correct clock (automatic time sync on); the app checks it against MyEmapta's server every 6 hours and alerts you if it is off by more than 2 minutes.
 - After editing code, run `docker compose up -d --build` again.
 
@@ -39,7 +39,7 @@ Fill in `.env`:
 | `CODE_EMAIL_MATCH` | Text that must appear in the code email's sender or subject (default `emapta`) |
 | `CODE_REGEX` | Optional. Regex whose first group is the code, if the default guess picks the wrong number |
 | `PUSHOVER_TOKEN`, `PUSHOVER_USER` | Pushover application token and your user key |
-| `PANEL_PASSWORD` | Optional password for the panel (any username). Set it before exposing the port |
+| `PANEL_PASSWORD` | Optional password for the panel. When set, the panel shows a sign-in page and the browser stays signed in for 30 days (changing the password signs everyone out). Required to use the panel from another address. Set it before exposing the port |
 
 Use the panel's **Test** buttons next to *Code mailbox* and *Pushover* before your first run.
 
@@ -68,7 +68,8 @@ A failed run sends a short Pushover alert with the reason. It also keeps a scree
 Open the panel's **Calendar** tab (or `http://localhost:4317/#calendar`). It shows today and the next 14 days in weeks that run Sunday to Saturday, with Philippine (**PH**) and Australian (**AU**) holidays from MyEmapta's Knowledge Center.
 
 - **Each day has an In and an Out switch.** Turn on the actions you want for that day.
-- **Weekdays** turns on Monday to Friday and skips Philippine holidays. Australian holidays are shown for reference only. **Clear** turns everything off.
+- **Weekdays** turns on Monday to Friday and skips Philippine holidays. **Clear** turns everything off (and switches auto-schedule off, so it stays empty).
+- **Auto-schedule** (switch above the calendar): every weekday with **no Philippine and no Australian holiday** gets clock-in and clock-out switched on automatically, including each new day as it enters the 14-day window. Weekends and holidays are left for you to decide. A day you switch by hand becomes yours and auto-schedule never changes it again; **Weekdays** or **Clear** hands every day back. Safety rules: it does nothing for a year whose holiday list hasn't been published yet (late December), it never adds an action today once that action's warm-up has started, and if a day it switched on later turns out to be a holiday, it switches that day off again. Auto-filled days don't count as confirming the week, so the weekly reminder still asks you to look.
 - **Times** default to clock-in 6:45 AM and clock-out 4:05 PM (Asia/Manila). Change them above the calendar; they apply to every day.
 - **Warm-up:** 10 minutes before each action (6:35 AM and 3:55 PM by default), a quiet screenshot run makes sure the session is valid, signing in again with an emailed code if needed. A warm-up (or any screenshot run) still going at the set time is stopped so the action starts on time. The action itself then takes about 15 seconds.
 - **Missed times:** if the machine was off or asleep at the set time, the action still runs within 45 minutes. After that it's skipped, never run late.
@@ -155,12 +156,16 @@ curl -s localhost:4317/healthz
 
 **Monitor**
 
-- `GET /healthz` returns 503 when the scheduler loop has stopped ticking. Docker marks the container unhealthy; point an external uptime monitor at it (through your SSH tunnel or reverse proxy) to hear about a dead host, which the app itself cannot report.
+- **Chrome is checked, not just the panel.** Every 30 minutes (never during a run or within 20 minutes of a clock action) a throwaway headless Chromium starts, runs JavaScript, paints and reads back a test image, then opens the MyEmapta address. It uses a blank profile, so the signed-in session is never touched. The panel's Connections list shows the result, with a **Test** button to check now.
+- `GET /healthz` returns 503 when the scheduler loop has stopped ticking or Chrome has failed two checks in a row. MyEmapta being unreachable or low disk space are reported and alerted but don't count: a restart can't fix them.
+- **Self-healing:** the container health check (`src/healthcheck.js`, every 30 s) restarts the app after about 2 minutes of being unhealthy. It asks the app to stop gracefully and kills it if it's hung, and compose's restart policy brings it back. It never restarts during a run. It restarts at most 3 times an hour; after that it leaves the container running, marked unhealthy, and alerts you. Each restart sends a Pushover note.
+- Point an external uptime monitor at `/healthz` (through your SSH tunnel or reverse proxy) to hear about a dead host, which the app itself can't report.
 - Set `PUSHOVER_ALERT_PRIORITY=2` if a failed clock-in must wake you (emergency alerts repeat until acknowledged).
 
 **Security**
 
-- The panel can press the real clock-in button. Keep it on `127.0.0.1` and reach it over SSH (`ssh -L 4317:localhost:4317 your-server`). If you publish it, set `PANEL_PASSWORD` and put it behind HTTPS (a reverse proxy); Basic auth over plain HTTP sends the password in the clear.
+- The panel can press the real clock-in button. Keep it on `127.0.0.1` and reach it over SSH (`ssh -L 4317:localhost:4317 your-server`). If you publish it, set `PANEL_PASSWORD` and put it behind HTTPS (a reverse proxy): over plain HTTP the password and the session cookie cross the network in the clear. After 5 wrong passwords an address is locked out for 30 s, doubling up to 15 min. Sessions are signed with a key kept in `data/panel-secret`; deleting that file signs everyone out.
+- **Reset app** (panel rail) deletes everything the app has stored: runs, logs, screenshots, the calendar and its times, schedule settings, holidays and the MyEmapta browser session. It keeps `.env`, `data/site.json` and the panel sign-in key, and is refused while a run is in progress. You must type RESET to confirm.
 - The panel refuses changes from other websites (cross-site requests, DNS rebinding) and can't be framed. Without `PANEL_PASSWORD` it only answers requests addressed to `localhost`.
 - `.env` holds your Emapta, mailbox and Pushover secrets in plain text; keep it `chmod 600` and out of backups you share. The browser profile in the volume holds a live Emapta session: treat the volume as a credential.
 
@@ -175,6 +180,16 @@ curl -s localhost:4317/healthz
 | Button pressed but no confirmation | Unknown whether it was recorded | Never pressed twice; alert says to check MyEmapta |
 | Host clock wrong | Actions at the wrong time | Clock check alert; `/healthz` shows the skew |
 | Automated clocking breaks a policy | Account or HR consequences | Out of the app's hands: confirm it's allowed |
+
+## Disk use
+
+Nothing grows without bound:
+
+- **Runs, logs and screenshots older than 14 days, and calendar days older than 14 days, are deleted every day**: at startup, then just after midnight (Manila). A run in progress is never touched.
+- **Chrome:** its page cache is capped at 64 MB. If all of its caches together pass 150 MB, they're cleared during the daily cleanup and refill from the site as needed. Crash reports are turned off and any that appear are deleted, as are temp folders left by a browser that crashed. **The signed-in session (cookies and site storage) is never cleared**, so the cleanup never means a new 2FA sign-in.
+- **Container logs** are capped at three compressed 10 MB files (`compose.yaml`).
+- Free disk space is checked every 10 minutes; under 500 MB you get an alert (once a day).
+- Old images from rebuilds live on the host, outside the app's reach: run `docker image prune` now and then after `docker compose up -d --build`.
 
 ## Run history
 
