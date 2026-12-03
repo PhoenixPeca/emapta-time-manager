@@ -69,6 +69,10 @@ const DEFAULTS = {
     progressDialog: ['clocking\\s*(in|out)|please do not reload|do not (exit|close)|processing|saving|please wait'],
     confirmButton: ['^(yes|confirm|proceed|continue|ok|submit)\\b'],
     dialogAboutShift: ['shift|clock|time'],
+    // A notice that asks nothing: every button only closes it. After a press this is Emapta's
+    // result screen ("Clock-out Successful ... Done"), which Flutter may announce only as "Alert".
+    dismissButton: ['^(done|close|got it|dismiss)$'],
+    successDialog: ['\\bsuccess(ful)?\\b|\\bshift completed\\b'],
   },
   // Hooks into the web framework's own markup. Used only where the accessibility layer can't
   // answer the question; every one has an engine-neutral fallback, so if Flutter renames them

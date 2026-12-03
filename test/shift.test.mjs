@@ -148,6 +148,56 @@ test('live clock-out waits out Emapta\'s "Clocking Out..." progress dialog and c
   delete process.env.ALLOW_CLOCK_ACTIONS;
 });
 
+test('live clock-out closes Emapta\'s "Done" result notice (read only as "Alert") and confirms the time', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  // Replays 3 Dec: press, then the "Clock-out Successful" dialog announced only as "Alert" with a
+  // single Done button, hiding the card; once it is closed the card shows OUT 4:01 PM.
+  const pressed = [];
+  let open = false;
+  const page = {
+    async evaluate(fn, arg) {
+      if (arg?.cmd === 'press') {
+        pressed.push(arg.pattern);
+        if (pressed.length === 1) open = true;
+        else if (new RegExp(arg.pattern, 'i').test('Done')) open = false;
+        return { ok: true, text: pressed.length === 1 ? OUT_BTN.text : 'Done' };
+      }
+      if (arg?.cmd === 'dialog') return open ? { text: 'Alert', buttons: ['Done'] } : null;
+      if (arg?.cmd === 'shift') {
+        if (!pressed.length) return { card: CARD_IN, buttons: [OUT_BTN] };
+        return open ? { card: null, buttons: [] } : { card: 'My Shift Shift Completed IN: 6:44 AM OUT: 4:01 PM', buttons: [] };
+      }
+      return null;
+    },
+    async screenshot() { return Buffer.from('png'); },
+  };
+  const notes = [];
+  const res = await runShiftAction(page, 'clock-out', { live: true, note: (m) => notes.push(m) });
+  assert.equal(pressed.length, 2); // the card button once, then Done; nothing else
+  assert.ok(new RegExp(pressed[1], 'i').test('Done') && !new RegExp(pressed[1], 'i').test(OUT_BTN.text));
+  assert.equal(res.outcome, 'done');
+  assert.match(res.message, /4:01 PM/);
+  assert.ok(notes.some((n) => /closed the notice with "Done"/.test(n)));
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+});
+
+test('a "Done" notice that reports an error is not closed and stops the run', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  let clicks = 0;
+  const page = {
+    async evaluate(fn, arg) {
+      if (arg?.cmd === 'press') { clicks += 1; return { ok: true, text: OUT_BTN.text }; }
+      if (arg?.cmd === 'dialog') return clicks ? { text: 'Clock-out failed. Please try again', buttons: ['Done'] } : null;
+      if (arg?.cmd === 'shift') return clicks ? { card: null, buttons: [] } : { card: CARD_IN, buttons: [OUT_BTN] };
+      return null;
+    },
+    async screenshot() { return Buffer.from('png'); },
+  };
+  await assert.rejects(runShiftAction(page, 'clock-out', { live: true, note }), (e) => /failed/.test(e.message) && e.clicked === true);
+  assert.equal(clicks, 1);
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+});
+
 test('reminder notification: emergency priority with a calendar link', async () => {
   process.env.ALLOW_CLOCK_ACTIONS = 'no';
   process.env.EMAPTA_USERNAME = '';

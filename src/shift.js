@@ -12,6 +12,9 @@
 import { agent } from './page-agent.js';
 import { anyOf, rx, site } from './site.js';
 
+/** A pattern matching exactly this button name. */
+const exact = (name) => new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export const ACTIONS = {
@@ -180,6 +183,8 @@ async function pressAndConfirm(page, action, spec, { live, note }) {
   let confirmedDialog = false;
   let sawProgress = false;
   let sawWaiting = '';
+  let dismissed = 0;
+  let sawSuccess = '';
   // 45 s for proof; while Emapta shows a dialog with nothing to answer (its "Clocking In...
   // Please do not reload or exit this page" screen), up to 2 minutes. The browser is never
   // closed while that screen is up unless this limit runs out.
@@ -221,6 +226,27 @@ async function pressAndConfirm(page, action, spec, { live, note }) {
       until = Math.max(until, Math.min(started + 120000, Date.now() + 15000));
       continue;
     }
+    // A notice whose every button only closes it ("Done") asks nothing, so closing it cannot clock
+    // anything: Emapta's "Clock-out Successful" screen, which may read only as "Alert". Close it
+    // (unless it reports an error) and let the card behind it give the proof.
+    const shown = dialog ? dialog.buttons.filter(Boolean) : [];
+    if (dialog && shown.length && shown.every((t) => rx.dismissButton.test(t))) {
+      if (rx.loginError.test(dialog.text) || rx.loadFailed.test(dialog.text)) {
+        throw Object.assign(new Error(`After the press Emapta showed: "${dialog.text.slice(0, 160)}". Check MyEmapta before trying again; the robot will not press twice.`), { clicked: true });
+      }
+      if (dismissed >= 3) {
+        throw Object.assign(new Error(`Emapta kept showing a notice after it was closed: "${dialog.text.slice(0, 120)}". Check MyEmapta; the robot will not press twice.`), { clicked: true });
+      }
+      if (rx.successDialog.test(dialog.text)) sawSuccess = dialog.text;
+      note(`Emapta shows a notice: "${dialog.text.slice(0, 160)}" · buttons: ${shown.join(' | ')}; closing it`);
+      await pressGuarded(page, exact(shown[0]), { live }).catch((e) => {
+        throw Object.assign(e, { afterPress: true });
+      });
+      note(`LIVE: closed the notice with "${shown[0]}"`);
+      dismissed += 1;
+      until = Math.max(until, Math.min(started + 120000, Date.now() + 15000));
+      continue;
+    }
     if (!confirmedDialog) {
       if (dialog) {
         note(`Emapta asked: "${dialog.text.slice(0, 160)}" · buttons: ${dialog.buttons.join(' | ')}`);
@@ -229,13 +255,18 @@ async function pressAndConfirm(page, action, spec, { live, note }) {
         if (!aboutThis || !confirm) {
           throw Object.assign(new Error(`Emapta showed a dialog the robot does not recognise; stopped without answering it: "${dialog.text.slice(0, 120)}"`), { clicked: true });
         }
-        await pressGuarded(page, new RegExp(`^${confirm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`), { live }).catch((e) => {
+        await pressGuarded(page, exact(confirm), { live }).catch((e) => {
           throw Object.assign(e, { afterPress: true });
         });
         note(`LIVE: confirmed with "${confirm}"`);
         confirmedDialog = true;
       }
     }
+  }
+  if (sawSuccess) {
+    const message = `Clocked ${action === 'clock-in' ? 'in' : 'out'}: Emapta said "${sawSuccess.slice(0, 100)}" (the card did not show the time)`;
+    note(message);
+    return { outcome: 'done', message, image: await page.screenshot({ type: 'png' }), clicked: true, shift: await readShift(page).catch(() => null) };
   }
   throw Object.assign(
     new Error(`Pressed "${pressed}" but the card did not show a ${spec.verb} time within ${Math.round((until - started) / 1000)}s${sawProgress ? ' (Emapta was still saving)' : ''}. Check MyEmapta before trying again; the robot will not press twice.`),
