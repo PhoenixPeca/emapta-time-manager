@@ -1,7 +1,7 @@
 // Offline safety tests for clock actions. No browser, no network: a fake page records clicks.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseShiftLabel, planShiftAction, runShiftAction } from '../src/shift.js';
+import { ACTIONS, parseShiftLabel, planShiftAction, runShiftAction, verifyByReload } from '../src/shift.js';
 
 const CARD_IN = 'My Shift Holiday Bonifacio Day IN: 7:31 AM OUT: --';
 const CARD_DONE = 'My Shift Regular IN: 6:45 AM OUT: 4:05 PM';
@@ -196,6 +196,76 @@ test('a "Done" notice that reports an error is not closed and stops the run', as
   await assert.rejects(runShiftAction(page, 'clock-out', { live: true, note }), (e) => /failed/.test(e.message) && e.clicked === true);
   assert.equal(clicks, 1);
   delete process.env.ALLOW_CLOCK_ACTIONS;
+});
+
+test('live clock-out: card says "Unable to fetch data" after the press, a reload verifies it (4 Dec)', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  // Replays 4 Dec: press, saving "Alert", Done notice, then My Shift fails to load. Before, the
+  // robot waited 45s and alerted; now it reloads and reads the card, pressing nothing more.
+  const FAILED = 'My Shift Timebound: 7:00 AM - 4:00 PM Unable to fetch data. Please reload the page.';
+  let presses = 0;
+  let reloads = 0;
+  let dialogReads = 0;
+  const page = {
+    async evaluate(fn, arg) {
+      if (arg?.cmd === 'press') { presses += 1; return { ok: true, text: presses === 1 ? OUT_BTN.text : 'Done' }; }
+      if (arg?.cmd === 'dialog') {
+        if (presses === 1) return ++dialogReads < 2 ? { text: 'Alert', buttons: [] } : { text: 'Alert', buttons: ['Done'] };
+        return null;
+      }
+      if (arg?.cmd === 'shift') {
+        if (!presses) return { card: CARD_IN, buttons: [OUT_BTN] };
+        if (!reloads) return { card: null, summary: FAILED, buttons: [] };
+        return { card: 'My Shift Shift Completed IN: 6:45 AM OUT: 4:00 PM', buttons: [] };
+      }
+      if (arg?.cmd === 'text') return reloads ? 'My Shift Shift Completed' : FAILED;
+      return null;
+    },
+    async reload() { reloads += 1; },
+    async screenshot() { return Buffer.from('png'); },
+  };
+  const notes = [];
+  const res = await runShiftAction(page, 'clock-out', { live: true, note: (m) => notes.push(m) });
+  assert.equal(presses, 2); // Clock-Out once, then Done; never Clock-Out again
+  assert.equal(reloads, 1);
+  assert.equal(res.outcome, 'done');
+  assert.match(res.message, /4:00 PM \(verified after reload 1\)/);
+  assert.ok(notes.some((n) => /Unable to fetch data" after the press; reloading/.test(n)));
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+});
+
+test('verify by reload: tries 3 times, never presses, and says so when the press did not register', async () => {
+  const make = (shift) => {
+    const page = {
+      presses: 0,
+      reloads: 0,
+      async evaluate(fn, arg) {
+        if (arg?.cmd === 'press') { page.presses += 1; return { ok: true }; }
+        if (arg?.cmd === 'shift') return shift(page);
+        if (arg?.cmd === 'text') return '';
+        return null;
+      },
+      async reload() { page.reloads += 1; },
+      async screenshot() { return Buffer.from('png'); },
+    };
+    return page;
+  };
+  const opts = { loadWaitMs: 1500, pauseMs: 0 };
+  // Card never loads: three reloads, then null (the caller alerts).
+  const never = make(() => ({ card: null, summary: 'My Shift Unable to fetch data. Please reload the page.', buttons: [] }));
+  assert.equal(await verifyByReload(never, 'clock-out', ACTIONS['clock-out'], note, opts), null);
+  assert.equal(never.reloads, 3);
+  assert.equal(never.presses, 0);
+  // Loads on the 2nd reload with the time: done.
+  const second = make((p) => (p.reloads < 2 ? { card: null, buttons: [] } : { card: CARD_DONE, buttons: [] }));
+  const ok = await verifyByReload(second, 'clock-out', ACTIONS['clock-out'], note, opts);
+  assert.equal(ok.outcome, 'done');
+  assert.match(ok.message, /4:05 PM \(verified after reload 2\)/);
+  // Loads but still offers Clock-Out after every reload: a clear "did not register", not pressed.
+  const notDone = make(() => ({ card: CARD_IN, buttons: [OUT_BTN] }));
+  await assert.rejects(verifyByReload(notDone, 'clock-out', ACTIONS['clock-out'], note, opts), (e) => /may not have registered/.test(e.message) && e.clicked === true);
+  assert.equal(notDone.reloads, 3);
+  assert.equal(notDone.presses, 0);
 });
 
 test('reminder notification: emergency priority with a calendar link', async () => {

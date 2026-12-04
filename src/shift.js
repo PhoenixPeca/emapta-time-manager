@@ -184,6 +184,7 @@ async function pressAndConfirm(page, action, spec, { live, note }) {
   let sawProgress = false;
   let sawWaiting = '';
   let dismissed = 0;
+  let loadFailedSince = 0;
   let sawSuccess = '';
   // 45 s for proof; while Emapta shows a dialog with nothing to answer (its "Clocking In...
   // Please do not reload or exit this page" screen), up to 2 minutes. The browser is never
@@ -204,6 +205,16 @@ async function pressAndConfirm(page, action, spec, { live, note }) {
       !now.found &&
       !now.buttons.some((b) => spec.button.test(b.text)) &&
       (action === 'clock-in' ? now.buttons.some((b) => other.test(b.text)) : now.completed);
+    if (!dialog && !done && !moved) {
+      // Emapta's API often stumbles at shift change ("Unable to fetch data. Please reload the
+      // page."). Waiting does not fix that; reloading does. Go verify once it has stayed a while.
+      const failed = rx.loadFailed.test(now.summary || '') || rx.loadFailed.test(await agent(page, 'text').catch(() => ''));
+      loadFailedSince = failed ? loadFailedSince || Date.now() : 0;
+      if (loadFailedSince && Date.now() - loadFailedSince > 5000) {
+        note('My Shift shows "Unable to fetch data" after the press; reloading to check');
+        break;
+      }
+    }
     if (done || moved) {
       const message = done
         ? `Clocked ${action === 'clock-in' ? 'in' : 'out'} at ${done}`
@@ -263,13 +274,69 @@ async function pressAndConfirm(page, action, spec, { live, note }) {
       }
     }
   }
+  const verified = await verifyByReload(page, action, spec, note);
+  if (verified) return verified;
   if (sawSuccess) {
     const message = `Clocked ${action === 'clock-in' ? 'in' : 'out'}: Emapta said "${sawSuccess.slice(0, 100)}" (the card did not show the time)`;
     note(message);
     return { outcome: 'done', message, image: await page.screenshot({ type: 'png' }), clicked: true, shift: await readShift(page).catch(() => null) };
   }
   throw Object.assign(
-    new Error(`Pressed "${pressed}" but the card did not show a ${spec.verb} time within ${Math.round((until - started) / 1000)}s${sawProgress ? ' (Emapta was still saving)' : ''}. Check MyEmapta before trying again; the robot will not press twice.`),
+    new Error(`Pressed "${pressed}" but the card did not show a ${spec.verb} time within ${Math.round((until - started) / 1000)}s${sawProgress ? ' (Emapta was still saving)' : ''}, nor after ${RELOADS} reloads. Check MyEmapta before trying again; the robot will not press twice.`),
     { clicked: true },
   );
+}
+
+export const RELOADS = 3;
+
+/**
+ * After a press the card could not confirm: reload the page (up to RELOADS times) and read it.
+ * READ-ONLY: this never presses anything, so a press that did not register is reported, not
+ * repeated. Returns the 'done' result once the card shows the action went through; otherwise
+ * null, or throws if a fully loaded card plainly shows it did not.
+ */
+export async function verifyByReload(page, action, spec, note, { loadWaitMs = 30000, pauseMs = 3000 } = {}) {
+  const other = action === 'clock-in' ? ACTIONS['clock-out'].button : ACTIONS['clock-in'].button;
+  for (let attempt = 1; attempt <= RELOADS; attempt++) {
+    if (attempt > 1) await sleep(pauseMs);
+    try {
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+    } catch (e) {
+      note(`Reload ${attempt}/${RELOADS} to verify failed: ${e.message.split('\n')[0]}`);
+      continue;
+    }
+    const until = Date.now() + loadWaitMs;
+    let state = 'not loaded';
+    while (Date.now() < until) {
+      await sleep(1000);
+      const now = await readShift(page).catch(() => null);
+      if (!now) continue;
+      const text = `${now.summary || ''} ${await agent(page, 'text').catch(() => '')}`;
+      if (rx.signInScreen.test(text)) { state = 'a sign-in screen'; break; }
+      const done = action === 'clock-out' ? now.clockOut : now.clockIn;
+      const moved = !now.found && (action === 'clock-in' ? now.buttons.some((b) => other.test(b.text)) : now.completed);
+      if (done || moved || (action === 'clock-out' && now.completed)) {
+        const message = done
+          ? `Clocked ${action === 'clock-in' ? 'in' : 'out'} at ${done} (verified after reload ${attempt})`
+          : `Clocked ${action === 'clock-in' ? 'in' : 'out'}: after reload ${attempt} the card ${action === 'clock-in' ? 'offers Clock-Out' : 'shows the shift completed'} (no time shown)`;
+        note(message);
+        return { outcome: 'done', message, image: await page.screenshot({ type: 'png' }), clicked: true, shift: now };
+      }
+      if (rx.loadFailed.test(text)) { state = '"Unable to fetch data"'; continue; }
+      // Loaded, and the card still offers the same action: the press did not register. Say so
+      // plainly; pressing again is the person's call, never the robot's.
+      const stillOffered = now.buttons.some((b) => spec.button.test(b.text));
+      if ((now.found || stillOffered) && (stillOffered || (action === 'clock-out' ? now.clockIn && !now.clockOut : !now.clockIn))) {
+        state = 'still not done'; // keep reading: Emapta may still be catching up
+      }
+    }
+    note(`Reload ${attempt}/${RELOADS}: card ${state === 'not loaded' ? 'did not load' : `showed ${state}`}`);
+    if (state === 'still not done' && attempt === RELOADS) {
+      throw Object.assign(
+        new Error(`After the press and ${RELOADS} reloads, My Shift still shows no ${spec.verb} time: the press may not have registered. Check MyEmapta; the robot will not press twice.`),
+        { clicked: true, image: await page.screenshot({ type: 'png' }).catch(() => null) },
+      );
+    }
+  }
+  return null;
 }
