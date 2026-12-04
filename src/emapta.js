@@ -19,16 +19,65 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Tag an error with the step whose input Emapta rejected, so the run blames the right frame.
 const blame = (err, phase) => Object.assign(err, { step: { 'username-submitted': 'username', 'password-submitted': 'password', 'code-submitted': 'code' }[phase] });
 
+/**
+ * What the network settings add to a Chromium launch: the proxy, and a WebRTC policy that keeps
+ * WebRTC from reaching out around it (which would reveal the host's own address).
+ * Throws (fatal, never retried) when the settings are invalid: never connect directly instead.
+ */
+export function networkLaunchOptions(network = config.network) {
+  if (network.error) throw Object.assign(new Error(`Network setting: ${network.error}`), { fatal: true, step: 'open' });
+  if (!network.proxy) return { args: [] };
+  return { proxy: { ...network.proxy }, args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] };
+}
+
+// Answers {"IsTor":true|false,"IP":"…"} for whoever asks: says which address sites see.
+export const EXIT_CHECK_URL = 'https://check.torproject.org/api/ip';
+
+/**
+ * With a proxy set, confirm traffic really leaves through it before MyEmapta is opened, and say
+ * from where. In Tor mode (TOR_EXIT_COUNTRIES set) a non-Tor exit stops the run. Tor itself only
+ * builds circuits through exits in those countries (tor/entrypoint.sh: ExitNodes, StrictNodes).
+ * Failures are retryable: nothing has been opened, typed or pressed yet.
+ */
+export async function checkExit(ctx, note, network = config.network) {
+  if (!network.proxy) return null;
+  const tor = network.torExitCountries.length > 0;
+  const what = tor ? 'Tor' : `The proxy (${network.proxy.server})`;
+  const page = await ctx.newPage();
+  try {
+    let body;
+    try {
+      const res = await page.goto(EXIT_CHECK_URL, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      body = JSON.parse(await res.text());
+    } catch (e) {
+      throw Object.assign(new Error(`${what} is not reachable or not working (${e.message.split('\n')[0]}); MyEmapta was not opened`), { retryable: true, step: 'open' });
+    }
+    const ip = typeof body?.IP === 'string' ? body.IP : 'unknown address';
+    if (tor && body?.IsTor !== true) {
+      throw Object.assign(new Error(`Traffic is leaving from ${ip}, which is not a Tor exit; MyEmapta was not opened`), { retryable: true, step: 'open' });
+    }
+    const where = tor ? `Tor exit ${ip} (allowed: ${network.torExitCountries.map((c) => c.toUpperCase()).join(', ')})` : `proxy ${network.proxy.server}, exit ${ip}${body?.IsTor ? ' (Tor)' : ''}`;
+    note(`Network: ${where}`);
+    return { ip, isTor: body?.IsTor === true };
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
 export async function launch(note = () => {}) {
   // A container restart leaves Chromium's lock files behind with a dead hostname/PID,
   // which makes the next launch think the profile is in use. Only one run happens at a time.
   for (const f of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
     fs.rmSync(path.join(PROFILE_DIR, f), { force: true });
   }
+  const net = networkLaunchOptions();
   const identity = await resolveIdentity(note);
   const ctx = await chromium.launchPersistentContext(PROFILE_DIR, {
     // No crash reports (they pile up on disk and are never sent), and a capped page cache.
-    args: ['--disable-dev-shm-usage', '--lang=en-US', '--accept-lang=en-US,en', '--disable-crash-reporter', '--disable-breakpad', '--disk-cache-size=67108864'],
+    args: ['--disable-dev-shm-usage', '--lang=en-US', '--accept-lang=en-US,en', '--disable-crash-reporter', '--disable-breakpad', '--disk-cache-size=67108864', ...net.args],
+    // BROWSER_PROXY: every request the browser makes goes through it (DNS too, for socks5), and
+    // with it set Chromium never falls back to a direct connection.
+    ...(net.proxy ? { proxy: net.proxy } : {}),
     // Full Chromium in new-headless mode: the minimal headless shell brands itself "HeadlessChrome".
     channel: 'chromium',
     headless: config.headless,
@@ -162,6 +211,7 @@ export async function reachDashboard(ctx, io) {
   const page = ctx.pages()[0] || (await ctx.newPage());
 
   step('open', 'active');
+  await checkExit(ctx, note);
   await page.goto(config.emapta.url, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await waitForApp(page);
 

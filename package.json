@@ -9,7 +9,7 @@
     "docker:up": "docker compose up -d --build",
     "docker:logs": "docker compose logs -f",
     "docker:capture": "docker compose exec emapta-time-manager node src/cli.js",
-    "test": "DOTENV_CONFIG_PATH=/dev/null ALLOW_CLOCK_ACTIONS=no EMAPTA_USERNAME= EMAPTA_PASSWORD= IMAP_HOST= PUSHOVER_TOKEN= node --test test/"
+    "test": "DOTENV_CONFIG_PATH=/dev/null ALLOW_CLOCK_ACTIONS=no EMAPTA_USERNAME= EMAPTA_PASSWORD= IMAP_HOST= PUSHOVER_TOKEN= BROWSER_PROXY= TOR_EXIT_COUNTRIES= node --test test/"
   },
   "keywords": [],
   "author": "",

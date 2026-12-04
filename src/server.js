@@ -417,6 +417,9 @@ const server = app.listen(config.port, config.host, () => {
   console.log(
     `Config · MyEmapta ${c.emapta.ready ? 'set' : 'MISSING'} · mailbox ${c.imap.ready ? 'set' : 'MISSING'} · Pushover ${c.pushover.ready ? 'set' : 'MISSING'} · clock actions ${process.env.ALLOW_CLOCK_ACTIONS === 'yes' ? 'LIVE' : 'dry run'}`,
   );
+  const n = c.network;
+  if (n.error) console.warn(`Network setting is invalid, so every run will stop before opening MyEmapta: ${n.error}`);
+  else console.log(`Network · ${n.via === 'direct' ? 'direct' : n.via === 'tor' ? `Tor via ${n.proxy}, exits only in ${n.exitCountries.join(', ').toUpperCase()}` : `proxy ${n.proxy}`}`);
   const st = siteStatus();
   console.log(`Site profile · ${st.source === 'built-in' ? 'built-in' : `${st.source} + built-in fallbacks`}${st.problems.length ? ` · ${st.problems.length} problem(s), see above` : ''}`);
   if (config.panelPassword && config.panelPassword.length < 12) {

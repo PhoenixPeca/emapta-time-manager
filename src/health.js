@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { config, DATA_DIR, PROFILE_DIR } from './config.js';
+import { networkLaunchOptions } from './emapta.js';
 import { sendPushover } from './pushover.js';
 
 export const PROBE_EVERY_MS = 30 * 60 * 1000;
@@ -43,7 +44,23 @@ export async function probeBrowser({ siteUrl = config.emapta.url } = {}) {
   const out = { ok: false, version: null, error: null, site: null };
   let browser = null;
   const work = (async () => {
-    browser = await chromium.launch({ channel: 'chromium', headless: true, args: ['--disable-dev-shm-usage', '--disable-crash-reporter', '--disable-breakpad'], timeout: 45000 });
+    // Same network as the runs (BROWSER_PROXY), so the site check never reaches MyEmapta directly.
+    // A bad network setting is not Chrome's fault (and a restart can't fix it): Chrome is still
+    // tested offline below, and the site check is skipped rather than made without the proxy.
+    let net = { args: [] };
+    let netError = null;
+    try {
+      net = networkLaunchOptions();
+    } catch (e) {
+      netError = e.message;
+    }
+    browser = await chromium.launch({
+      channel: 'chromium',
+      headless: true,
+      args: ['--disable-dev-shm-usage', '--disable-crash-reporter', '--disable-breakpad', ...net.args],
+      ...(net.proxy ? { proxy: net.proxy } : {}),
+      timeout: 45000,
+    });
     out.version = browser.version();
     const page = await browser.newPage();
     await page.setContent(
@@ -53,7 +70,9 @@ export async function probeBrowser({ siteUrl = config.emapta.url } = {}) {
     const px = await page.evaluate(() => window.px);
     if (px !== '232,154,44,255') throw new Error(`Chrome drew a test page wrongly (${px})`);
     out.ok = true;
-    if (siteUrl) {
+    if (siteUrl && netError) {
+      out.site = { ok: false, status: null, error: netError };
+    } else if (siteUrl) {
       try {
         const res = await page.goto(siteUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
         out.site = { ok: Boolean(res) && res.status() < 500, status: res?.status() ?? null, error: null };

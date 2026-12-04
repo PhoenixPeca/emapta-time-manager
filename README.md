@@ -259,7 +259,43 @@ Every page the robot opens, including Emapta's login popup, presents as the curr
 
 The Chrome version is looked up once a day from Google's public version-history service and cached in `data/chrome-version.json`. If that service can't be reached, the last known version is used. Set `CHROME_VERSION` in `.env` to pin a version.
 
-This changes what the browser says about itself. It doesn't change the network: Emapta still sees the IP address of the machine the container runs on.
+This changes what the browser says about itself. It doesn't change the network: Emapta sees the IP address of the machine the container runs on, unless you set a proxy (next section).
+
+## Network: proxy or Tor
+
+By default the browser connects directly. Set `BROWSER_PROXY` in `.env` to send it through a proxy instead (`socks5://host:port`, `http://host:port` or `http://user:pass@host:port`). Everything that reaches MyEmapta then goes through it: every page and popup, the holiday list requests (made from inside the page), and the health check's site visit. WebRTC is held to the proxy too. With a proxy set, nothing falls back to a direct connection. If the proxy is down, the run stops at Open HCM before anything is typed or pressed, and is retried like any other load failure.
+
+These stay direct because they never touch MyEmapta: the 2FA mailbox (IMAP), Pushover, Google's Chrome-version lookup, and the server-clock check, which then uses Pushover's server time instead of MyEmapta's.
+
+### Tor
+
+compose.yaml includes a Tor container, built here from Alpine's `tor` package. Turn it on with three lines in `.env`:
+
+```
+COMPOSE_PROFILES=tor
+BROWSER_PROXY=socks5://tor:9050
+TOR_EXIT_COUNTRIES=ph,sg,hk
+```
+
+Then run `docker compose up -d --build`. Docker Compose reads `COMPOSE_PROFILES` from `.env`, so it starts Tor as well. Tor builds circuits only through exits in `TOR_EXIT_COUNTRIES` (`ExitNodes` with `StrictNodes`), so it fails rather than leave from anywhere else. The Tor port isn't published: only the app container can reach it.
+
+Before opening MyEmapta, each run asks `check.torproject.org` which address it is leaving from. The run log shows `Network: Tor exit 203.0.113.7 (allowed: PH, SG, HK)`. If traffic isn't leaving through Tor, the run stops there.
+
+Know the limits:
+
+- **Tor can't prefer one country.** It picks among the allowed exits weighted by bandwidth. The Philippines has very few exits, so most runs will leave from Singapore or Hong Kong. With `ph` alone there are often no exits at all, and every run would fail.
+- **Tor exit addresses are public.** MyEmapta's sign-in can challenge or block them. The exit also changes from run to run, which can end the saved session more often, meaning more 2FA logins.
+- **Tor is slower.** Pages take longer to load, especially at shift change. Clock actions are still verified (with reloads) before anything is reported.
+
+Checks:
+
+```bash
+docker compose logs tor | grep Bootstrapped                  # 100% = connected
+docker compose ps                                            # tor: healthy
+docker compose exec tor curl -s --socks5-hostname 127.0.0.1:9050 https://ipinfo.io/country   # run a few times: PH / SG / HK
+```
+
+To turn it off, clear the three lines, then run `docker compose --profile tor rm -sf tor` and `docker compose up -d`. At startup the app logs which network it uses (`Network · Tor via socks5://tor:9050, exits only in PH, SG, HK`).
 
 ## Adding logic after login
 

@@ -3,7 +3,7 @@
 // request headers to GET each holiday country's full list, and the result is cached on disk.
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR, writeJsonAtomic } from './config.js';
+import { config, DATA_DIR, writeJsonAtomic } from './config.js';
 import { HCM_ORIGIN, site } from './site.js';
 
 const FILE = path.join(DATA_DIR, 'holidays.json');
@@ -85,6 +85,36 @@ function eachDay(start, end) {
  * Collect holidays using a logged-in HCM page. Navigates that page to the holidays route.
  * @param {import('playwright').Page} page
  */
+// Headers the browser sets for itself: not passed to an in-page fetch (it would drop or refuse
+// them, and a non-standard one could fail the API's CORS check).
+const BROWSER_HEADERS = /^(sec-|user-agent$|referer$|origin$|accept-encoding$|accept-language$|connection$|cookie$|host$|content-length$)/i;
+
+/**
+ * GET from inside the logged-in page, so the request takes the browser's own network path
+ * (BROWSER_PROXY / Tor), which Node's fetch would bypass. Same shape as the fetch result used below.
+ */
+async function pageGet(page, url, headers) {
+  const keep = Object.fromEntries(Object.entries(headers).filter(([k]) => !BROWSER_HEADERS.test(k)));
+  const r = await page
+    .evaluate(
+      async ({ url, headers }) => {
+        const ctl = new AbortController();
+        const t = setTimeout(() => ctl.abort(), 20000);
+        try {
+          const res = await fetch(url, { headers, signal: ctl.signal, credentials: 'omit' });
+          return { ok: res.ok, status: res.status, body: res.ok ? await res.text() : null };
+        } catch (e) {
+          return { ok: false, status: e.name === 'AbortError' ? 'timeout' : 'network error' };
+        } finally {
+          clearTimeout(t);
+        }
+      },
+      { url, headers: keep },
+    )
+    .catch(() => ({ ok: false, status: 'network error' }));
+  return { ok: r.ok, status: r.status, json: async () => JSON.parse(r.body) };
+}
+
 export async function collectHolidays(page, note = () => {}) {
   let headers = null;
   let countries = null;
@@ -115,11 +145,14 @@ export async function collectHolidays(page, note = () => {}) {
     const code = CODES[c.holiday_country] || c.holiday_country.slice(0, 2).toUpperCase();
     // Emapta's API sometimes answers 5xx; ask once more after a short pause, never more.
     // Each request has a timeout so a hung connection cannot hold the run (and the lock) open.
+    const url = `${LIST_URL}${c.country_id}?page=1&limit=200`;
     const get = () =>
-      fetch(`${LIST_URL}${c.country_id}?page=1&limit=200`, { headers: reuse, signal: AbortSignal.timeout(20000) }).catch((e) => ({
-        ok: false,
-        status: e.name === 'TimeoutError' ? 'timeout' : 'network error',
-      }));
+      config.network.proxy
+        ? pageGet(page, url, reuse)
+        : fetch(url, { headers: reuse, signal: AbortSignal.timeout(20000) }).catch((e) => ({
+            ok: false,
+            status: e.name === 'TimeoutError' ? 'timeout' : 'network error',
+          }));
     let res = await get();
     if (!res.ok && (typeof res.status !== 'number' || res.status >= 500)) {
       await sleep(2000);

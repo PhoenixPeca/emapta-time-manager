@@ -293,7 +293,7 @@ export async function reminderTick(now = new Date(), send = sendPushover) {
 
 // ---- Server clock check ---------------------------------------------------------------------
 // Schedules are only as right as the machine's clock. Compare it with MyEmapta's own server time
-// (the HTTP Date header) at start and every 6 hours; alert once a day if it is off by > 2 min.
+// (the HTTP Date header; Pushover's when the browser goes through a proxy) at start and every 6 hours; alert once a day if it is off by > 2 min.
 const SKEW_LIMIT_SEC = 120;
 let clockCheck = { checkedAt: null, skewSec: null, error: null };
 let skewAlertedAt = 0;
@@ -301,7 +301,10 @@ let skewAlertedAt = 0;
 export async function checkClock(send = sendPushover) {
   try {
     const t0 = Date.now();
-    const res = await fetch(new URL(config.emapta.url).origin, { method: 'HEAD', signal: AbortSignal.timeout(10000) });
+    // With BROWSER_PROXY set, MyEmapta is only ever reached through the proxy (Node can't use
+    // it), so the time comes from Pushover's server instead, which the app reaches directly anyway.
+    const reference = config.network.proxy ? 'https://api.pushover.net' : new URL(config.emapta.url).origin;
+    const res = await fetch(reference, { method: 'HEAD', signal: AbortSignal.timeout(10000) });
     const t1 = Date.now();
     const server = Date.parse(res.headers.get('date') || '');
     if (Number.isNaN(server)) throw new Error('no Date header');
@@ -310,7 +313,7 @@ export async function checkClock(send = sendPushover) {
     clockCheck = { checkedAt: new Date().toISOString(), skewSec, error: null };
     if (Math.abs(skewSec) > SKEW_LIMIT_SEC && Date.now() - skewAlertedAt > 24 * 3600 * 1000) {
       skewAlertedAt = Date.now();
-      const msg = `This machine's clock is ${Math.abs(skewSec)} s ${skewSec > 0 ? 'ahead of' : 'behind'} MyEmapta's. Scheduled clock-ins and clock-outs will be off by that much. Turn on automatic time sync (NTP) on the host.`;
+      const msg = `This machine's clock is ${Math.abs(skewSec)} s ${skewSec > 0 ? 'ahead of' : 'behind'} ${config.network.proxy ? "Pushover's server clock" : "MyEmapta's"}. Scheduled clock-ins and clock-outs will be off by that much. Turn on automatic time sync (NTP) on the host.`;
       console.warn(msg);
       if (config.pushover.token && config.pushover.user) await send({ title: 'MyEmapta · Server clock is off', message: msg, priority: config.pushover.alertPriority }).catch(() => {});
     }

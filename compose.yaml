@@ -17,6 +17,12 @@ services:
       - "${PANEL_PORT:-4317}:4317"
     volumes:
       - emapta-data:/app/data
+    # Tor (only when COMPOSE_PROFILES=tor in .env): start it first. "started", not "healthy": a slow
+    # Tor must not keep the panel down; runs check the exit themselves and fail closed.
+    depends_on:
+      tor:
+        condition: service_started
+        required: false
     # Chromium needs more shared memory than Docker's 64 MB default.
     shm_size: 1gb
     init: true
@@ -32,5 +38,29 @@ services:
         max-file: "3"
         compress: "true"
 
+  # The robot's browser goes through this when .env has COMPOSE_PROFILES=tor and
+  # BROWSER_PROXY=socks5://tor:9050. Exits only in TOR_EXIT_COUNTRIES. No port is published:
+  # only the app container reaches it.
+  tor:
+    build: ./tor
+    image: emapta-time-manager-tor:latest
+    container_name: emapta-time-manager-tor
+    profiles: ["tor"]
+    restart: unless-stopped
+    # Only the one setting it needs; the app's secrets stay out of this container.
+    environment:
+      TOR_EXIT_COUNTRIES: ${TOR_EXIT_COUNTRIES:-ph,sg,hk}
+    volumes:
+      # Tor's relay directory cache: later starts connect in seconds instead of a minute or two.
+      - tor-data:/var/lib/tor
+    init: true
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+        compress: "true"
+
 volumes:
   emapta-data:
+  tor-data:

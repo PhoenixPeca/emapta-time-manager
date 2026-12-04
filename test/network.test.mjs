@@ -1,0 +1,90 @@
+// Offline tests for BROWSER_PROXY / Tor: parsing, launch options, and the exit check that runs
+// before MyEmapta is opened. No browser, no network: fake pages answer the exit check.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { countriesFromEnv, proxyFromEnv } from '../src/config.js';
+import { checkExit, EXIT_CHECK_URL, networkLaunchOptions } from '../src/emapta.js';
+
+const TOR = { proxy: { server: 'socks5://tor:9050' }, torExitCountries: ['ph', 'sg', 'hk'], error: '' };
+const PROXY = { proxy: { server: 'http://proxy:8080' }, torExitCountries: [], error: '' };
+const DIRECT = { proxy: null, torExitCountries: [], error: '' };
+
+test('BROWSER_PROXY is parsed into what Chromium takes', () => {
+  assert.equal(proxyFromEnv(''), null);
+  assert.equal(proxyFromEnv('  '), null);
+  assert.deepEqual(proxyFromEnv('socks5://tor:9050'), { server: 'socks5://tor:9050' });
+  assert.deepEqual(proxyFromEnv('http://me:p%40ss@proxy.example:8080'), { server: 'http://proxy.example:8080', username: 'me', password: 'p@ss' });
+  // Chromium cannot sign in to SOCKS proxies; refuse rather than fail on every request.
+  assert.throws(() => proxyFromEnv('socks5://me:pw@tor:9050'), /cannot sign in to a SOCKS proxy/);
+  assert.throws(() => proxyFromEnv('ftp://h:21'), /must start with socks5/);
+  assert.throws(() => proxyFromEnv('socks5://tor'), /host and a port/);
+});
+
+test('TOR_EXIT_COUNTRIES takes two-letter codes only', () => {
+  assert.deepEqual(countriesFromEnv('ph,sg,hk'), ['ph', 'sg', 'hk']);
+  assert.deepEqual(countriesFromEnv(' PH, sg  hk,ph'), ['ph', 'sg', 'hk']);
+  assert.deepEqual(countriesFromEnv(''), []);
+  assert.throws(() => countriesFromEnv('ph,phl'), /"phl" is not a two-letter/);
+});
+
+test('launch options: proxy and WebRTC policy only when a proxy is set; bad settings never go direct', () => {
+  assert.deepEqual(networkLaunchOptions(DIRECT), { args: [] });
+  const tor = networkLaunchOptions(TOR);
+  assert.deepEqual(tor.proxy, { server: 'socks5://tor:9050' });
+  assert.ok(tor.args.includes('--force-webrtc-ip-handling-policy=disable_non_proxied_udp'));
+  assert.throws(
+    () => networkLaunchOptions({ ...DIRECT, error: 'TOR_EXIT_COUNTRIES is set but BROWSER_PROXY is not' }),
+    (e) => e.fatal === true && /Network setting/.test(e.message),
+  );
+});
+
+/** A browser context whose one new page answers the exit check with `answer`. */
+function fakeCtx(answer) {
+  const ctx = { opened: [], closed: 0 };
+  ctx.newPage = async () => ({
+    async goto(url) {
+      ctx.opened.push(url);
+      if (answer instanceof Error) throw answer;
+      return { text: async () => (typeof answer === 'string' ? answer : JSON.stringify(answer)) };
+    },
+    async close() {
+      ctx.closed += 1;
+    },
+  });
+  return ctx;
+}
+
+test('exit check: notes the Tor exit, and only ever opens the check page', async () => {
+  const ctx = fakeCtx({ IsTor: true, IP: '203.0.113.7' });
+  const notes = [];
+  const res = await checkExit(ctx, (m) => notes.push(m), TOR);
+  assert.deepEqual(res, { ip: '203.0.113.7', isTor: true });
+  assert.deepEqual(ctx.opened, [EXIT_CHECK_URL]);
+  assert.equal(ctx.closed, 1);
+  assert.match(notes[0], /^Network: Tor exit 203\.0\.113\.7 \(allowed: PH, SG, HK\)$/);
+});
+
+test('exit check: Tor mode stops (retryably) when traffic is not leaving through Tor', async () => {
+  const ctx = fakeCtx({ IsTor: false, IP: '198.51.100.1' });
+  await assert.rejects(checkExit(ctx, () => {}, TOR), (e) => e.retryable === true && e.step === 'open' && /not a Tor exit; MyEmapta was not opened/.test(e.message));
+  assert.equal(ctx.closed, 1);
+});
+
+test('exit check: an unreachable proxy stops the run before MyEmapta opens, retryably', async () => {
+  const ctx = fakeCtx(new Error('net::ERR_PROXY_CONNECTION_FAILED at https://check.torproject.org/api/ip'));
+  await assert.rejects(checkExit(ctx, () => {}, TOR), (e) => e.retryable === true && /Tor is not reachable or not working \(net::ERR_PROXY_CONNECTION_FAILED/.test(e.message));
+  // A garbled answer counts the same.
+  await assert.rejects(checkExit(fakeCtx('<html>blocked</html>'), () => {}, TOR), (e) => e.retryable === true);
+  // The error is one the runner retries (a fresh browser, a new attempt), never a fatal one.
+  const { isRetryable } = await import('../src/runner.js');
+  await checkExit(ctx, () => {}, TOR).catch((e) => assert.equal(isRetryable(e), true));
+});
+
+test('exit check: a plain proxy is noted, not required to be Tor; no proxy means no check', async () => {
+  const notes = [];
+  await checkExit(fakeCtx({ IsTor: false, IP: '198.51.100.9' }), (m) => notes.push(m), PROXY);
+  assert.match(notes[0], /^Network: proxy http:\/\/proxy:8080, exit 198\.51\.100\.9$/);
+  const ctx = fakeCtx({ IsTor: true, IP: 'x' });
+  assert.equal(await checkExit(ctx, () => {}, DIRECT), null);
+  assert.deepEqual(ctx.opened, []);
+});
