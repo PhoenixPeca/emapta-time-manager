@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { config, DATA_DIR, PROFILE_DIR } from './config.js';
-import { networkLaunchOptions } from './emapta.js';
+import { exitStatus, networkLaunchOptions } from './network.js';
 import { sendPushover } from './pushover.js';
 
 export const PROBE_EVERY_MS = 30 * 60 * 1000;
@@ -210,6 +210,8 @@ export function healthStatus() {
     browser: { ...b, checking: state.running },
     site: { ...state.site },
     disk: { ...state.disk, low: state.disk.freeMB != null && state.disk.freeMB < LOW_DISK_MB },
+    // Where the browser's traffic last left from (each run's exit check, or the panel's Test).
+    network: exitStatus(),
   };
 }
 

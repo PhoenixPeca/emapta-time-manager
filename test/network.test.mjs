@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { countriesFromEnv, proxyFromEnv } from '../src/config.js';
-import { checkExit, EXIT_CHECK_URL, networkLaunchOptions } from '../src/emapta.js';
+import { checkExit, EXIT_CHECK_URL, exitStatus, networkLaunchOptions, probeExit } from '../src/network.js';
 
 const TOR = { proxy: { server: 'socks5://tor:9050' }, torExitCountries: ['ph', 'sg', 'hk'], error: '' };
 const PROXY = { proxy: { server: 'http://proxy:8080' }, torExitCountries: [], error: '' };
@@ -71,8 +71,8 @@ test('exit check: Tor mode stops (retryably) when traffic is not leaving through
 });
 
 test('exit check: an unreachable proxy stops the run before MyEmapta opens, retryably', async () => {
-  const ctx = fakeCtx(new Error('net::ERR_PROXY_CONNECTION_FAILED at https://check.torproject.org/api/ip'));
-  await assert.rejects(checkExit(ctx, () => {}, TOR), (e) => e.retryable === true && /Tor is not reachable or not working \(net::ERR_PROXY_CONNECTION_FAILED/.test(e.message));
+  const ctx = fakeCtx(new Error('page.goto: net::ERR_PROXY_CONNECTION_FAILED at https://check.torproject.org/api/ip'));
+  await assert.rejects(checkExit(ctx, () => {}, TOR), (e) => e.retryable === true && /Tor is not reachable or not working \(ERR_PROXY_CONNECTION_FAILED\); MyEmapta was not opened$/.test(e.message));
   // A garbled answer counts the same.
   await assert.rejects(checkExit(fakeCtx('<html>blocked</html>'), () => {}, TOR), (e) => e.retryable === true);
   // The error is one the runner retries (a fresh browser, a new attempt), never a fatal one.
@@ -87,4 +87,88 @@ test('exit check: a plain proxy is noted, not required to be Tor; no proxy means
   const ctx = fakeCtx({ IsTor: true, IP: 'x' });
   assert.equal(await checkExit(ctx, () => {}, DIRECT), null);
   assert.deepEqual(ctx.opened, []);
+});
+
+/** A throwaway browser for probeExit whose page answers each URL from `answers`. */
+function fakeLaunch(answers, seen = {}) {
+  return async (opts) => {
+    seen.opts = opts;
+    seen.closed = false;
+    return {
+      async newPage() {
+        return {
+          async goto(url) {
+            const a = answers[url];
+            if (a === undefined || a instanceof Error) throw a || new Error(`unexpected ${url}`);
+            return { text: async () => JSON.stringify(a) };
+          },
+        };
+      },
+      async close() {
+        seen.closed = true;
+      },
+    };
+  };
+}
+
+test('panel Network test: shows Tor, the exit and its country, through the same proxy as the runs', async () => {
+  const seen = {};
+  const r = await probeExit({ network: TOR, launch: fakeLaunch({ [EXIT_CHECK_URL]: { IsTor: true, IP: '203.0.113.7' }, 'https://ipinfo.io/json': { ip: '203.0.113.7', country: 'SG' } }, seen) });
+  assert.equal(r.ok, true);
+  assert.equal(r.via, 'tor');
+  assert.equal(r.ip, '203.0.113.7');
+  assert.equal(r.country, 'SG');
+  assert.equal(r.source, 'test');
+  assert.deepEqual(seen.opts.proxy, { server: 'socks5://tor:9050' });
+  assert.ok(seen.opts.args.includes('--force-webrtc-ip-handling-policy=disable_non_proxied_udp'));
+  assert.equal(seen.closed, true);
+  assert.equal(exitStatus().ip, '203.0.113.7');
+  assert.equal(exitStatus().checking, false);
+});
+
+test('panel Network test: problems are shown, never thrown', async () => {
+  // Country lookup refused (ipinfo often rate-limits Tor): still fine, just no country.
+  const noGeo = await probeExit({ network: TOR, launch: fakeLaunch({ [EXIT_CHECK_URL]: { IsTor: true, IP: '203.0.113.8' }, 'https://ipinfo.io/json': new Error('HTTP 429') }) });
+  assert.equal(noGeo.ok, true);
+  assert.equal(noGeo.country, null);
+  // An exit outside the allowed countries (by ipinfo's map) is flagged.
+  const outside = await probeExit({ network: TOR, launch: fakeLaunch({ [EXIT_CHECK_URL]: { IsTor: true, IP: '203.0.113.9' }, 'https://ipinfo.io/json': { country: 'DE' } }) });
+  assert.equal(outside.ok, false);
+  assert.match(outside.error, /in DE \(per ipinfo\.io\), outside PH, SG, HK/);
+  // Tor expected but not used.
+  const notTor = await probeExit({ network: TOR, launch: fakeLaunch({ [EXIT_CHECK_URL]: { IsTor: false, IP: '198.51.100.1' } }) });
+  assert.equal(notTor.ok, false);
+  assert.match(notTor.error, /not a Tor exit/);
+  // Tor down.
+  const down = await probeExit({ network: TOR, launch: fakeLaunch({ [EXIT_CHECK_URL]: new Error('net::ERR_PROXY_CONNECTION_FAILED') }) });
+  assert.equal(down.ok, false);
+  assert.match(down.error, /^Tor is not reachable \(ERR_PROXY_CONNECTION_FAILED\)$/);
+  // Chrome would not start.
+  const noChrome = await probeExit({ network: TOR, launch: async () => { throw new Error('Executable doesn\'t exist'); } });
+  assert.equal(noChrome.ok, false);
+  // Invalid settings: no browser started at all.
+  let launched = false;
+  const invalid = await probeExit({ network: { ...DIRECT, error: 'bad BROWSER_PROXY' }, launch: async () => { launched = true; } });
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.via, 'invalid');
+  assert.equal(launched, false);
+});
+
+test('panel Network test: with Tor off it shows the direct address, without a proxy', async () => {
+  const seen = {};
+  const r = await probeExit({ network: DIRECT, launch: fakeLaunch({ [EXIT_CHECK_URL]: { IsTor: false, IP: '192.0.2.10' }, 'https://ipinfo.io/json': { country: 'PH' } }, seen) });
+  assert.equal(r.ok, true);
+  assert.equal(r.via, 'direct');
+  assert.equal(r.country, 'PH');
+  assert.equal(seen.opts.proxy, undefined);
+});
+
+test('a run\'s exit check updates what the panel shows', async () => {
+  await checkExit(fakeCtx({ IsTor: true, IP: '203.0.113.20' }), () => {}, TOR);
+  assert.equal(exitStatus().source, 'run');
+  assert.equal(exitStatus().ip, '203.0.113.20');
+  assert.equal(exitStatus().ok, true);
+  await checkExit(fakeCtx(new Error('net::ERR_PROXY_CONNECTION_FAILED')), () => {}, TOR).catch(() => {});
+  assert.equal(exitStatus().ok, false);
+  assert.match(exitStatus().error, /Tor is not reachable/);
 });

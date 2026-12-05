@@ -287,7 +287,9 @@ Know the limits:
 - **Tor exit addresses are public.** MyEmapta's sign-in can challenge or block them. The exit also changes from run to run, which can end the saved session more often, meaning more 2FA logins.
 - **Tor is slower.** Pages take longer to load, especially at shift change. Clock actions are still verified (with reloads) before anything is reported.
 
-Checks:
+In the panel, **Connections → Network** shows the exit the last run or test saw, for example `Tor active · 203.0.113.7 · Singapore · checked 2 min ago`. **Test** starts a throwaway Chrome on the same network, which asks check.torproject.org whether it's leaving through Tor and ipinfo.io which country the exit is in. The country is left out if ipinfo.io refuses. With Tor off, Test shows the server's own address.
+
+From the command line:
 
 ```bash
 docker compose logs tor | grep Bootstrapped                  # 100% = connected

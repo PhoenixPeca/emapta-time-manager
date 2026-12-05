@@ -142,6 +142,28 @@ function renderRuns() {
     .join('');
 }
 
+const regionName = (code) => {
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'region' }).of(code) || code;
+  } catch {
+    return code;
+  }
+};
+
+/** Connections → Network: how the browser is set to connect, and where it last left from. */
+function networkRow(row, n, x) {
+  if (!n) return '';
+  if (n.via === 'invalid') return row(false, 'Network', `Setting invalid: ${n.error}`);
+  const mode = n.via === 'tor' ? 'Tor' : n.via === 'proxy' ? `Proxy ${n.proxy}` : 'Direct (Tor off)';
+  // A result from before the settings changed says nothing about the current ones.
+  const seen = x && x.checkedAt && x.via === n.via ? x : null;
+  if (!seen) return row(null, 'Network', `${mode} · ${x?.checking ? 'Checking…' : 'not checked yet'}`, 'network', true);
+  const when = `${seen.source === 'run' ? 'seen in a run' : 'checked'} ${ago(seen.checkedAt)}`;
+  if (seen.error) return row(false, 'Network', `${seen.error} · ${when}`, 'network', true);
+  const where = [seen.ip, seen.country && regionName(seen.country), n.via !== 'tor' && seen.isTor ? 'Tor' : null].filter(Boolean).join(' · ');
+  return row(true, 'Network', `${n.via === 'tor' ? 'Tor active' : mode} · ${where} · ${when}`, 'network', true);
+}
+
 function renderSetup() {
   const c = state.config;
   if (!c) return;
@@ -162,6 +184,7 @@ function renderSetup() {
     row(c.imap.ready, 'Mailbox', c.imap.ready ? `${c.imap.user} @ ${c.imap.host}` : 'Not set in .env', 'imap'),
     row(c.pushover.ready, 'Pushover', c.pushover.ready ? 'Configured' : 'Not set in .env', 'pushover'),
     chrome,
+    networkRow(row, c.network, h?.network),
     disk,
   ].join('');
 }
@@ -816,18 +839,20 @@ $('setup').addEventListener('click', async (e) => {
     toast(
       kind === 'imap'
         ? `Mailbox connected · ${out.messages} messages`
-        : kind === 'browser'
+        : kind === 'network'
+          ? `${out.isTor ? 'Tor active' : 'Not Tor'} · exit ${out.ip}${out.country ? ` · ${regionName(out.country)}` : ''}`
+          : kind === 'browser'
           ? `Chrome ${out.version} working · ${(out.ms / 1000).toFixed(1)} s${out.site ? ` · MyEmapta ${out.site.ok ? 'reachable' : `unreachable (${out.site.error || `HTTP ${out.site.status}`})`}` : ''}`
           : 'Test notification sent',
       kind === 'browser' && out.site && !out.site.ok,
     );
   } catch (err) {
     toast(err.message, true);
-    if (kind === 'browser') state.health = await api('/api/state').then((s) => s.health).catch(() => state.health);
+    if (kind === 'browser' || kind === 'network') state.health = await api('/api/state').then((s) => s.health).catch(() => state.health);
   } finally {
     btn.disabled = false;
     btn.textContent = 'Test';
-    if (kind === 'browser') renderSetup();
+    if (kind === 'browser' || kind === 'network') renderSetup();
   }
 });
 

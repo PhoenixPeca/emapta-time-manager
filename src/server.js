@@ -13,6 +13,7 @@ import { addDays, autoVerdict, isReviewed, minutesToNextAction, loadPlan, markRe
 import { loadHolidays, manualCooldownLeft } from './holidays.js';
 import { siteStatus } from './site.js';
 import { checkBrowser, healthStatus, startHealthChecks, stopHealthChecks } from './health.js';
+import { probeExit } from './network.js';
 import os from 'node:os';
 import { COOKIE, createAuth, createThrottle, readCookie, safeNext } from './panel-auth.js';
 
@@ -339,6 +340,15 @@ app.post('/api/test/browser', async (_req, res) => {
   if (isRunning()) return res.status(409).json({ error: 'A run is in progress (it uses Chrome); try again after it finishes.' });
   const r = await checkBrowser({ force: true });
   if (!r) return res.status(409).json({ error: 'A Chrome check is already running' });
+  res.status(r.ok ? 200 : 500).json({ ...r, health: healthStatus(), error: r.ok ? undefined : r.error });
+});
+
+// Which address the browser leaves from, and whether that is Tor (the panel's Network Test).
+// Starts its own throwaway Chrome, so it waits for a run to finish like the Chrome test.
+app.post('/api/test/network', async (_req, res) => {
+  if (isRunning()) return res.status(409).json({ error: 'A run is in progress; try again after it finishes.' });
+  const r = await probeExit();
+  if (!r) return res.status(409).json({ error: 'A network check is already running' });
   res.status(r.ok ? 200 : 500).json({ ...r, health: healthStatus(), error: r.ok ? undefined : r.error });
 });
 
