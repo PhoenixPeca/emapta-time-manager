@@ -142,7 +142,7 @@ A monochrome film-and-paper palette with two accents: amber edge print and signa
 - **Grease on Film** (grease-on-film): the same red lifted for legibility on the black rebate (failed run outcome, missing-setup crosses).
 
 ### Secondary
-- **Edge-Print Amber** (edge-amber): film-edge numerals on the black rail: the product mark, run codes, the Setup label, the "exposing" label, the in-progress run line, and text selection.
+- **Edge-Print Amber** (edge-amber): film-edge numerals on the black rail: the product mark, run codes, the Connections label, the "exposing" label, the in-progress run line, and text selection.
 - **Edge Amber on Paper** (edge-amber-on-paper): the same edge print darkened to hold contrast on print paper; used for frame codes (2A to 2F) under contact-strip thumbnails.
 - **Dim Amber** (edge-amber-dim): hover border on rail buttons only.
 
@@ -176,8 +176,8 @@ A monochrome film-and-paper palette with two accents: amber edge print and signa
 - **Title** (650, 21px, -0.01em): the run title in the header ("Run 2 · Mon, Nov 30, 10:01"). The largest type on the page.
 - **Body** (400, 15px, 1.45): base text.
 - **Body small** (400 to 600, 14px): outcome line, buttons, empty-frame copy, log summary, toast.
-- **Meta** (400 to 600, 13px): every piece of frame and run metadata: rail dates and outcomes, step labels (600) and details (400, graphite), field labels, log lines.
-- **Edge print** (700, 13px, 0.1em, uppercase): run codes, frame codes (0.08em), frame captions, the product mark and the rail's Setup label.
+- **Meta** (400 to 600, 13px): every piece of frame and run metadata: rail day headings (600), outcomes and triggers, step labels (600) and details (400, graphite), field labels, log lines.
+- **Edge print** (700, 13px, 0.1em, uppercase): run codes, frame codes (0.08em), frame captions, the product mark and the rail's Connections label.
 
 ### Named Rules
 **The One Meta Size Rule.** All frame and run metadata is 13px. Rank comes from weight (600 label vs 400 detail), case (uppercase edge print vs sentence case), and colour (ink, graphite, amber), never from a second size.
@@ -188,7 +188,7 @@ A two-column grid: the film rail at a fixed 248px on the left, sticky and full h
 
 The large frame is a crop window onto the top of the captured dashboard; its height is `clamp(320px, 100vh - 390px, 700px)` so the contact strip stays in the first viewport. Contact-strip thumbnails all share one aspect ratio (1440 / 900), so every frame sits at the same scale and crop.
 
-Below 900px the rebate turns into a horizontal strip across the top: perforations hide, runs scroll sideways with snap, setup collapses to an inline row, the sheet gutter drops to 16px, the frame takes the 1440/900 ratio, and the strip goes to three columns. Below 520px the strip is two columns and the header actions stretch full width.
+Below 900px the rebate turns into a horizontal strip across the top: perforations hide, runs scroll sideways with snap (dated again, without day headings), the Connections fold stays one status line, the sheet gutter drops to 16px, the frame takes the 1440/900 ratio, and the strip goes to three columns. Below 520px the strip is two columns and the header actions stretch full width.
 
 ## Elevation & Depth
 
@@ -221,10 +221,13 @@ Small, solid, unadorned.
 - **Cron:** monospace.
 
 ### Navigation (the rail)
-- **Style:** each run is a full-width row separated by a film-line hairline: edge-print code (amber, time in muted 500), date in film text, outcome in film muted (grease-on-film when failed, amber when live).
-- **Hover:** the code brightens toward light amber.
+- **Priority:** the run history owns the rail's height and never drops below about four runs (236px). When an open Connections section needs more than the window has, the whole rail scrolls (perforations scroll with it), never the history down to nothing.
+- **Day groups:** runs are grouped by Manila day under a 600-weight film-muted date heading (13px, 16px above, 6px below) that stays pinned while its runs scroll by. The first run under a heading has no hairline.
+- **Style:** each run is two lines, separated by a film-line hairline. Line one: the edge-print code (amber, time in muted 500), with the trigger (Calendar, Schedule) in film muted at the far end. Line two: the outcome in film muted (grease-on-film when failed, amber when live).
+- **Hover:** the row tints to film-2 and the code brightens toward light amber (pointer devices only).
 - **Selected:** the row is tinted (#262624, 4px radius) and the code turns white.
-- **Mobile:** horizontal scroller with snap, no dividers.
+- **Connections fold:** below the history, an accordion (a heading wrapping a button) shows the edge-print "Connections" label with a muted chevron, and one status line: the worst status first (grease-on-film cross with "Network needs attention", a muted dash with "5 working · 1 unchecked", or ok-on-film check with "All 6 working"). Opening it shows every connection with its Test button and the Reset and Sign-out buttons. Closed by default; the choice is remembered in the browser.
+- **Mobile:** horizontal scroller with snap, no dividers and no day headings; each run shows its date line again. The Connections fold stays as one line under the strip.
 
 ### The Frame (signature)
 The large print of the current run. Delivered: the dashboard crop in a solid ink frame, captioned below in red edge print with a "Full size" link. Running: a film-raised bed with an amber "exposing" edge label. Failed: the evidence screenshot letterboxed on paper shade, in a solid red frame with a red caption. Inspecting a step swaps in that step's screenshot with a graphite caption and a "Back" link.

@@ -70,31 +70,28 @@ h1, h2, p { margin: 0; }
 }
 
 /* ---------- Film rebate rail ---------- */
+/* The run history owns the rail's height and never drops below about four runs; when an open
+   Connections section needs more than the window has, the whole rail scrolls instead. */
 .rail {
   position: sticky;
   top: 0;
   align-self: start;
   height: 100vh;
-  background: var(--film);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* Sprocket perforations down both edges of the rebate, scrolling with it (local). */
+  background:
+    linear-gradient(to bottom, var(--perf) 0 10px, transparent 10px 19px) left 12px top 6px / 9px 19px repeat-y local,
+    linear-gradient(to bottom, var(--perf) 0 10px, transparent 10px 19px) right 10px top 6px / 9px 19px repeat-y local,
+    var(--film);
   color: var(--film-text);
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(236px, 1fr) auto;
   padding: 0 30px 0 34px;
+  scrollbar-width: thin;
   scrollbar-color: var(--perf) var(--film);
 }
-/* Sprocket perforations down both edges of the rebate. */
-.rail::before, .rail::after {
-  content: "";
-  position: absolute;
-  top: 0; bottom: 0;
-  width: 9px;
-  background: linear-gradient(to bottom, var(--perf) 0 10px, transparent 10px 19px) 0 6px / 9px 19px repeat-y;
-  border-radius: 2px;
-  pointer-events: none;
-}
-.rail::before { left: 12px; }
-.rail::after { right: 10px; }
-.rail-head { padding: 24px 0 14px; }
+.rail-head { padding: 24px 0 6px; }
 .runs-head { display: flex; align-items: center; justify-content: space-between; margin-top: 18px; }
 .runs-label { font-size: var(--meta); font-weight: 600; color: var(--film-muted); }
 .runs {
@@ -108,14 +105,26 @@ h1, h2, p { margin: 0; }
 .runs::-webkit-scrollbar { width: 6px; }
 .runs::-webkit-scrollbar-thumb { background: var(--perf); border-radius: 3px; }
 
+/* A day's date is printed once, above its runs, and stays pinned while its runs scroll by. */
+.run-day {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0 -10px;
+  padding: 16px 10px 6px;
+  background: var(--film);
+  font: 600 var(--meta)/1.2 var(--ui);
+  color: var(--film-muted);
+}
+.run-day:first-child { padding-top: 10px; }
+
 .run-item {
   display: block;
-  width: 100%;
   text-align: left;
   background: none;
   border: 0;
   border-top: 1px solid var(--film-line);
-  padding: 12px 10px;
+  padding: 8px 10px 9px;
   margin: 0 -10px;
   width: calc(100% + 20px);
   border-radius: 4px;
@@ -123,26 +132,56 @@ h1, h2, p { margin: 0; }
   color: var(--film-text);
   position: relative;
 }
+.run-day + .run-item { border-top-color: transparent; }
+@media (hover: hover) { .run-item:hover { background: var(--film-2); } }
 .run-item:hover .run-code { color: #ffc46e; }
-.run-code { display: inline-block; position: relative; }
+.run-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.run-code { display: inline-block; position: relative; white-space: nowrap; }
 .run-code .t { color: var(--film-muted); font-weight: 500; margin-left: 6px; }
-.run-date { display: block; font-size: var(--meta); margin-top: 3px; }
-.run-out { display: block; font-size: var(--meta); color: var(--film-muted); }
+.run-src { font-size: var(--meta); color: var(--film-muted); white-space: nowrap; }
+/* The day heading carries the date on the wide rail; the narrow strip has no headings. */
+.run-date { display: none; font-size: var(--meta); margin-top: 3px; }
+.run-out { display: block; font-size: var(--meta); color: var(--film-muted); margin-top: 3px; }
 .run-out.bad { color: #ff7a66; }
 .run-out.live { color: var(--amber); }
 .run-item[aria-current="true"] { background: #262624; }
 .run-item[aria-current="true"] .run-code { color: #fff; }
 
-.setup { border-top: 1px solid var(--film-line); padding: 16px 0 20px; }
-.setup .rail-btn { display: block; }
-.setup .rail-btn + .rail-btn { margin-top: 8px; }
-.setup ul { list-style: none; padding: 0; margin: 10px 0 14px; display: grid; gap: 8px; }
+.setup { border-top: 1px solid var(--film-line); padding: 14px 0 18px; }
+/* The fold: one line with the worst status; opens to every connection and the resets. */
+.setup-h { font: inherit; }
+.setup-toggle {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 14px;
+  row-gap: 9px;
+  align-items: center;
+  width: calc(100% + 20px);
+  margin: -6px -10px 0;
+  padding: 6px 10px 8px;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  font-size: var(--meta);
+  line-height: 1.35;
+  text-align: left;
+  color: var(--film-text);
+  cursor: pointer;
+}
+@media (hover: hover) { .setup-toggle:hover { background: var(--film-2); } }
+.setup-status { grid-column: 1 / -1; display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; align-items: start; }
+.setup-mark { display: grid; padding-top: 2px; }
+.setup-toggle .chev { width: 14px; height: 14px; color: var(--film-muted); transition: transform .18s var(--ease-out); }
+.setup-toggle:hover .chev { color: var(--film-text); }
+.setup-toggle[aria-expanded="true"] .chev { transform: rotate(180deg); }
+.setup-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.setup ul { list-style: none; padding: 0; margin: 12px 0 16px; display: grid; gap: 8px; }
 .setup li { display: grid; grid-template-columns: 16px 1fr auto; gap: 8px; align-items: center; font-size: var(--meta); }
 .setup li .sub { grid-column: 2 / -1; color: var(--film-muted); margin-top: -6px; overflow-wrap: anywhere; }
 .setup .ic { width: 14px; height: 14px; }
 .setup .ok { color: #7fcf9c; }
 .setup .no { color: #ff7a66; }
 .setup .wait { color: var(--film-muted); }
+.setup-toggle:has(.setup-mark.no) .setup-sum { color: #ff7a66; }
 .rail-btn {
   background: none;
   border: 1px solid #45443f;
@@ -516,17 +555,16 @@ button.thumb:hover { border-color: #a9a69c; }
 /* ---------- Narrow screens: the rebate turns into a horizontal strip ---------- */
 @media (max-width: 900px) {
   body { grid-template-columns: minmax(0, 1fr); }
-  .rail { position: static; height: auto; padding: 0 16px; grid-template-rows: auto auto auto; }
-  .rail::before, .rail::after { display: none; }
+  .rail { position: static; height: auto; overflow: visible; background: var(--film); padding: 0 16px; grid-template-rows: auto auto auto; }
   .rail-head { padding: 16px 0 10px; }
   .runs { display: flex; gap: 22px; overflow-x: auto; margin: 0; padding: 0 4px 12px; scroll-snap-type: x proximity; }
+  .run-day { display: none; }
   .run-item { flex: none; width: auto; margin: 0; border-top: 0; padding: 8px 10px; scroll-snap-align: start; }
+  .run-line { justify-content: flex-start; }
+  .run-src { display: none; }
+  .run-date { display: block; }
   .runs { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); }
-  .setup { padding: 10px 0 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-  .setup .rail-btn + .rail-btn { margin: 0 0 0 -8px; }
-  .setup h2, .setup .rail-hint, .setup li .sub, .setup li > :nth-child(3) { display: none; }
-  .setup ul { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; }
-  .setup li { display: flex; gap: 6px; }
+  .setup { padding: 12px 0 14px; }
   .sheet { padding: 20px 16px 32px; }
   .frame { height: auto; aspect-ratio: 1440 / 900; }
   .cal-weekdays { display: none; }

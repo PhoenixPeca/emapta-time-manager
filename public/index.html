@@ -15,6 +15,7 @@
       <symbol id="i-check" viewBox="0 0 16 16"><path d="M3.2 8.4l3 3 6.6-6.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
       <symbol id="i-x" viewBox="0 0 16 16"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
       <symbol id="i-dash" viewBox="0 0 16 16"><path d="M4 8h8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+      <symbol id="i-chevron" viewBox="0 0 16 16"><path d="M4.5 6.2L8 9.8l3.5-3.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     </defs>
   </svg>
 
@@ -28,11 +29,22 @@
     </div>
     <nav class="runs" id="runs" aria-label="Run history"></nav>
     <section class="setup" aria-labelledby="setup-h">
-      <h2 id="setup-h" class="edge">Connections</h2>
-      <ul id="setup"></ul>
-      <button class="rail-btn" id="reset-session" type="button" title="Sign out of MyEmapta. The next run signs in again with a new 2FA code.">Reset session</button>
-      <button class="rail-btn" id="reset-app" type="button" title="Delete all runs, screenshots, the calendar, settings and the MyEmapta sign-in">Reset app</button>
-      <button class="rail-btn" id="sign-out" type="button" hidden title="Sign this browser out of the panel">Sign out of panel</button>
+      <!-- Folded to one status line so the run history keeps the rail; the line shows the worst status. -->
+      <h2 class="setup-h" id="setup-h">
+        <button class="setup-toggle" id="setup-toggle" type="button" aria-expanded="false" aria-controls="setup-body">
+          <span class="edge">Connections</span>
+          <svg class="chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+          <span class="setup-status"><span class="setup-mark" id="setup-mark"></span><span class="setup-sum" id="setup-sum">Checking…</span></span>
+        </button>
+      </h2>
+      <div class="setup-body" id="setup-body" hidden>
+        <ul id="setup"></ul>
+        <div class="setup-actions">
+          <button class="rail-btn" id="reset-session" type="button" title="Sign out of MyEmapta. The next run signs in again with a new 2FA code.">Reset session</button>
+          <button class="rail-btn" id="reset-app" type="button" title="Delete all runs, screenshots, the calendar, settings and the MyEmapta sign-in">Reset app</button>
+          <button class="rail-btn" id="sign-out" type="button" hidden title="Sign this browser out of the panel">Sign out of panel</button>
+        </div>
+      </div>
     </section>
   </aside>
 

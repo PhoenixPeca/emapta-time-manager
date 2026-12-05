@@ -129,13 +129,20 @@ function renderRuns() {
     el.innerHTML = '<p class="rail-hint">No runs</p>';
     return;
   }
+  // Grouped by day (Manila): the date is printed once above its runs, so each run takes two
+  // lines and far more of the history fits. The per-run date stays for the narrow strip.
+  let day = null;
   el.innerHTML = state.runs
     .map((r) => {
       const o = outcome(r);
       const d = new Date(r.startedAt);
-      return `<button class="run-item" type="button" data-id="${r.id}" aria-current="${r.id === state.selected}">
-        <span class="edge run-code">Run ${r.id}<span class="t">${fmtTime.format(d)}</span></span>
-        <span class="run-date">${fmtDate.format(d)}${TRIGGER_LABEL[r.trigger] ? ` · ${TRIGGER_LABEL[r.trigger]}` : ''}</span>
+      const date = fmtDate.format(d);
+      const head = date !== day ? `<h3 class="run-day">${date}</h3>` : '';
+      day = date;
+      const src = TRIGGER_LABEL[r.trigger];
+      return `${head}<button class="run-item" type="button" data-id="${r.id}" aria-current="${r.id === state.selected}" aria-label="Run ${r.id}, ${date} ${fmtTime.format(d)}, ${esc(o.short)}${src ? `, ${src}` : ''}">
+        <span class="run-line"><span class="edge run-code">Run ${r.id}<span class="t">${fmtTime.format(d)}</span></span>${src ? `<span class="run-src">${src}</span>` : ''}</span>
+        <span class="run-date">${date}</span>
         <span class="run-out ${o.cls}">${esc(o.short)}</span>
       </button>`;
     })
@@ -179,14 +186,33 @@ function renderSetup() {
     ? row(null, 'Chrome', b?.checking ? 'Checking…' : 'Not checked yet', 'browser', true)
     : row(b.ok, 'Chrome', b.ok ? `Working · checked ${ago(b.checkedAt)}` : `Failing: ${b.error || 'unknown error'}`, 'browser', true);
   const disk = h?.disk?.freeMB != null ? row(!h.disk.low, 'Disk', `${h.disk.freeMB >= 1024 ? `${(h.disk.freeMB / 1024).toFixed(1)} GB` : `${h.disk.freeMB} MB`} free${h.disk.low ? ' · running low' : ''}`) : '';
+  // `row` also notes each status, for the folded summary line.
+  const marks = [];
+  const noted = (ok, label, ...rest) => (marks.push({ ok, label }), row(ok, label, ...rest));
   $('setup').innerHTML = [
-    row(c.emapta.ready, 'MyEmapta', c.emapta.ready ? c.emapta.username : 'Not set in .env'),
-    row(c.imap.ready, 'Mailbox', c.imap.ready ? `${c.imap.user} @ ${c.imap.host}` : 'Not set in .env', 'imap'),
-    row(c.pushover.ready, 'Pushover', c.pushover.ready ? 'Configured' : 'Not set in .env', 'pushover'),
-    chrome,
-    networkRow(row, c.network, h?.network),
-    disk,
+    noted(c.emapta.ready, 'MyEmapta', c.emapta.ready ? c.emapta.username : 'Not set in .env'),
+    noted(c.imap.ready, 'Mailbox', c.imap.ready ? `${c.imap.user} @ ${c.imap.host}` : 'Not set in .env', 'imap'),
+    noted(c.pushover.ready, 'Pushover', c.pushover.ready ? 'Configured' : 'Not set in .env', 'pushover'),
+    chrome && (marks.push({ ok: !b || b.ok === null ? null : b.ok, label: 'Chrome' }), chrome),
+    networkRow(noted, c.network, h?.network),
+    disk && (marks.push({ ok: !h.disk.low, label: 'Disk' }), disk),
   ].join('');
+  renderSetupSummary(marks);
+}
+
+/** The folded Connections line: the worst status first, so a problem shows without opening it. */
+function renderSetupSummary(marks) {
+  const bad = marks.filter((m) => m.ok === false).map((m) => m.label);
+  const unchecked = marks.filter((m) => m.ok === null).length;
+  const good = marks.filter((m) => m.ok === true).length;
+  const [cls, ic, text] = bad.length
+    ? ['no', 'x', bad.length > 2 ? `${bad.length} need attention` : `${bad.join(', ')} ${bad.length > 1 ? 'need' : 'needs'} attention`]
+    : unchecked
+      ? ['wait', 'dash', `${good} working · ${unchecked} unchecked`]
+      : ['ok', 'check', `All ${good} working`];
+  $('setup-mark').className = `setup-mark ${cls}`;
+  $('setup-mark').innerHTML = icon(ic);
+  $('setup-sum').textContent = text;
 }
 
 /* ---------- Header ---------- */
@@ -826,6 +852,24 @@ $('sign-out').addEventListener('click', async () => {
   await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' } }).catch(() => {});
   location.replace('/login');
 });
+
+/* Connections fold: closed by default, remembered in this browser. */
+const SETUP_OPEN = 'rail.connections.open';
+function setSetupOpen(open) {
+  $('setup-toggle').setAttribute('aria-expanded', String(open));
+  $('setup-body').hidden = !open;
+  try {
+    localStorage.setItem(SETUP_OPEN, open ? '1' : '0');
+  } catch {
+    /* private mode: just not remembered */
+  }
+}
+$('setup-toggle').addEventListener('click', () => setSetupOpen($('setup-toggle').getAttribute('aria-expanded') !== 'true'));
+try {
+  if (localStorage.getItem(SETUP_OPEN) === '1') setSetupOpen(true);
+} catch {
+  /* ignore */
+}
 
 $('setup').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-test]');
