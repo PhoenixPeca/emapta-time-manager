@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { countriesFromEnv, proxyFromEnv } from '../src/config.js';
-import { checkExit, EXIT_CHECK_URL, exitStatus, networkLaunchOptions, probeExit } from '../src/network.js';
+import { checkExit, EXIT_CHECK_URL, exitLine, exitStatus, networkLaunchOptions, probeExit } from '../src/network.js';
 
 const TOR = { proxy: { server: 'socks5://tor:9050' }, torExitCountries: ['ph', 'sg', 'hk'], error: '' };
 const PROXY = { proxy: { server: 'http://proxy:8080' }, torExitCountries: [], error: '' };
@@ -54,14 +54,48 @@ function fakeCtx(answer) {
   return ctx;
 }
 
-test('exit check: notes the Tor exit, and only ever opens the check page', async () => {
-  const ctx = fakeCtx({ IsTor: true, IP: '203.0.113.7' });
+test('exit check: notes the Tor exit and its country, on one throwaway page', async () => {
+  const ctx = fakeCtx({ IsTor: true, IP: '203.0.113.7', country: 'HK' });
   const notes = [];
   const res = await checkExit(ctx, (m) => notes.push(m), TOR);
-  assert.deepEqual(res, { ip: '203.0.113.7', isTor: true });
-  assert.deepEqual(ctx.opened, [EXIT_CHECK_URL]);
+  assert.deepEqual(res, { ip: '203.0.113.7', isTor: true, country: 'HK' });
+  assert.deepEqual(ctx.opened, [EXIT_CHECK_URL, 'https://ipinfo.io/json']);
   assert.equal(ctx.closed, 1);
-  assert.match(notes[0], /^Network: Tor exit 203\.0\.113\.7 \(allowed: PH, SG, HK\)$/);
+  assert.match(notes[0], /^Network: Tor exit 203\.0\.113\.7 · Hong Kong \(allowed: PH, SG, HK\)$/);
+  // No country answer: noted without it, and the run goes on.
+  const notes2 = [];
+  const res2 = await checkExit(fakeCtx({ IsTor: true, IP: '203.0.113.8' }), (m) => notes2.push(m), TOR);
+  assert.equal(res2.country, null);
+  assert.match(notes2[0], /^Network: Tor exit 203\.0\.113\.8 \(allowed: PH, SG, HK\)$/);
+});
+
+test('notification line: where this run\'s traffic left from', async () => {
+  const before = new Date(Date.now() - 1000).toISOString();
+  await checkExit(fakeCtx({ IsTor: true, IP: '203.0.113.7', country: 'HK' }), () => {}, TOR);
+  assert.equal(exitLine(before), 'From 203.0.113.7 (Hong Kong) via Tor');
+  // An exit seen before this run started is not this run's.
+  assert.equal(exitLine(new Date(Date.now() + 1000).toISOString()), null);
+  // Country unknown, plain proxy, flagged country.
+  const at = new Date().toISOString();
+  assert.equal(exitLine(before, { source: 'run', checkedAt: at, via: 'tor', ip: '203.0.113.8', isTor: true, country: null }), 'From 203.0.113.8 via Tor');
+  assert.equal(exitLine(before, { source: 'run', checkedAt: at, via: 'proxy', ip: '198.51.100.9', isTor: false, country: 'PH' }), 'From 198.51.100.9 (Philippines) via proxy');
+  assert.equal(
+    exitLine(before, { source: 'run', checkedAt: at, via: 'tor', ip: '203.0.113.9', isTor: true, country: 'DE', error: 'Exit 203.0.113.9 is in DE (per ipinfo.io), outside PH, SG, HK' }),
+    "From 203.0.113.9 (Germany) via Tor · outside the allowed countries by ipinfo.io's map",
+  );
+  // The check failed (no address): the failure message already says why.
+  await checkExit(fakeCtx(new Error('net::ERR_PROXY_CONNECTION_FAILED')), () => {}, TOR).catch(() => {});
+  assert.equal(exitLine(before), null);
+  // A panel test is not a run.
+  assert.equal(exitLine(before, { source: 'test', checkedAt: at, via: 'tor', ip: '203.0.113.7', isTor: true, country: 'HK' }), null);
+});
+
+test('exit check: a country outside the allowed list is noted, not a reason to stop', async () => {
+  const notes = [];
+  const res = await checkExit(fakeCtx({ IsTor: true, IP: '203.0.113.9', country: 'DE' }), (m) => notes.push(m), TOR);
+  assert.equal(res.country, 'DE');
+  assert.match(notes[1], /outside PH, SG, HK; continuing/);
+  assert.equal(exitStatus().ok, false);
 });
 
 test('exit check: Tor mode stops (retryably) when traffic is not leaving through Tor', async () => {

@@ -51,6 +51,33 @@ async function readJson(page, url, timeout) {
   return JSON.parse(await res.text());
 }
 
+/** The exit's two-letter country code from ipinfo.io, or null (refused, slow or garbled). */
+async function lookupCountry(page, timeout) {
+  const geo = await readJson(page, GEO_URL, timeout).catch(() => null);
+  return typeof geo?.country === 'string' && /^[A-Z]{2}$/i.test(geo.country) ? geo.country.toUpperCase() : null;
+}
+
+/** "HK" → "Hong Kong" (the code itself if the name is unknown). */
+export function countryName(code) {
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'region', style: 'short' }).of(code) || code;
+  } catch {
+    return code;
+  }
+}
+
+/**
+ * Where this run's traffic left from, for its notification: "From 203.0.113.7 (Hong Kong) via Tor".
+ * Only an exit seen by this run's own check (since `sinceIso`); null with no proxy, or when the
+ * check never got an answer (the failure message says so itself).
+ */
+export function exitLine(sinceIso, x = last) {
+  if (!x || x.source !== 'run' || !x.ip || !x.checkedAt || x.checkedAt < sinceIso) return null;
+  const via = x.via === 'tor' ? 'via Tor' : x.isTor ? 'via proxy (Tor)' : 'via proxy';
+  const flag = x.error && x.country ? ' · outside the allowed countries by ipinfo.io\'s map' : '';
+  return `From ${x.ip}${x.country ? ` (${countryName(x.country)})` : ''} ${via}${flag}`;
+}
+
 /**
  * With a proxy set, confirm traffic really leaves through it before MyEmapta is opened, and say
  * from where. In Tor mode (TOR_EXIT_COUNTRIES set) a non-Tor exit stops the run. Tor itself only
@@ -78,10 +105,16 @@ export async function checkExit(ctx, note, network = config.network) {
       record(network, 'run', { ip, isTor, error: err.message });
       throw Object.assign(err, { retryable: true, step: 'open' });
     }
-    record(network, 'run', { ip, isTor });
-    const where = tor ? `Tor exit ${ip} (allowed: ${network.torExitCountries.map((c) => c.toUpperCase()).join(', ')})` : `proxy ${network.proxy.server}, exit ${ip}${isTor ? ' (Tor)' : ''}`;
+    // The exit's country, for the log and the notification. A few seconds at most, and never a
+    // reason to stop: Tor already keeps exits to TOR_EXIT_COUNTRIES, and ipinfo.io's map of an
+    // address can differ from Tor's (then the panel flags it).
+    const country = await lookupCountry(page, 8000);
+    const seen = record(network, 'run', { ip, isTor, country });
+    const place = country ? ` · ${countryName(country)}` : '';
+    const where = tor ? `Tor exit ${ip}${place} (allowed: ${network.torExitCountries.map((c) => c.toUpperCase()).join(', ')})` : `proxy ${network.proxy.server}, exit ${ip}${place}${isTor ? ' (Tor)' : ''}`;
     note(`Network: ${where}`);
-    return { ip, isTor };
+    if (seen.error) note(`Network: ${seen.error}; continuing, since Tor itself only uses the allowed countries`);
+    return { ip, isTor, country };
   } finally {
     await page.close().catch(() => {});
   }
@@ -122,8 +155,7 @@ export async function probeExit({ launch = (o) => chromium.launch(o), network = 
     const ip = typeof body?.IP === 'string' ? body.IP : null;
     const isTor = body?.IsTor === true;
     if (viaOf(network) === 'tor' && !isTor) return record(network, 'test', { ip, isTor, error: `Leaving from ${ip}, which is not a Tor exit` });
-    const geo = await readJson(page, GEO_URL, 15000).catch(() => null);
-    const country = typeof geo?.country === 'string' && /^[A-Z]{2}$/i.test(geo.country) ? geo.country : null;
+    const country = await lookupCountry(page, 15000);
     return record(network, 'test', { ip, isTor, country });
   } catch (e) {
     return record(network, 'test', { error: brief(e) });

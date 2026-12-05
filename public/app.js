@@ -144,7 +144,7 @@ function renderRuns() {
 
 const regionName = (code) => {
   try {
-    return new Intl.DisplayNames(['en'], { type: 'region' }).of(code) || code;
+    return new Intl.DisplayNames(['en'], { type: 'region', style: 'short' }).of(code) || code;
   } catch {
     return code;
   }

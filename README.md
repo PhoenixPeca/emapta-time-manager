@@ -279,7 +279,7 @@ TOR_EXIT_COUNTRIES=ph,sg,hk
 
 Then run `docker compose up -d --build`. Docker Compose reads `COMPOSE_PROFILES` from `.env`, so it starts Tor as well. Tor builds circuits only through exits in `TOR_EXIT_COUNTRIES` (`ExitNodes` with `StrictNodes`), so it fails rather than leave from anywhere else. The Tor port isn't published: only the app container can reach it.
 
-Before opening MyEmapta, each run asks `check.torproject.org` which address it is leaving from. The run log shows `Network: Tor exit 203.0.113.7 (allowed: PH, SG, HK)`. If traffic isn't leaving through Tor, the run stops there.
+Before opening MyEmapta, each run asks `check.torproject.org` which address it is leaving from, and ipinfo.io which country that is. ipinfo.io gets at most 8 s and can't stop the run. The run log shows `Network: Tor exit 203.0.113.7 · Hong Kong (allowed: PH, SG, HK)`, and the run's Pushover message, success or failure, ends with `From 203.0.113.7 (Hong Kong) via Tor`. If traffic isn't leaving through Tor, the run stops there.
 
 Know the limits:
 

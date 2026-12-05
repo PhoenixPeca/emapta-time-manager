@@ -8,6 +8,7 @@ import { mailboxCursor, waitForCode } from './imap.js';
 import { sendPushover } from './pushover.js';
 import { afterLogin } from './after-login.js';
 import { ACTIONS, liveAllowed, runShiftAction } from './shift.js';
+import { exitLine } from './network.js';
 import { collectHolidays, markFetchAttempt } from './holidays.js';
 import { site } from './site.js';
 
@@ -407,6 +408,11 @@ async function execute(run, { notify = true, action = 'capture', live = false, l
   // Watchdog: no run may outlive its total budget. Closing the browser aborts any stuck browser
   // call, and the code wait checks the same flag. abortRun() uses the same path.
   const budgetMs = RUN_BUDGET_MS;
+  // Notifications end with where this run's traffic left from (when a proxy / Tor is set).
+  const withExit = (message) => {
+    const line = exitLine(run.startedAt);
+    return line ? `${message}\n${line}` : message;
+  };
   let stopReason = null;
   const stop = (reason) => {
     if (stopReason) return;
@@ -569,7 +575,7 @@ async function execute(run, { notify = true, action = 'capture', live = false, l
     }
     step('notify', 'active');
     const title = run.mode === 'live' ? `MyEmapta · ${ACTIONS[action].label}` : run.mode === 'rehearsal' ? `MyEmapta · ${ACTIONS[action].label} dry run` : 'MyEmapta';
-    const sent = await sendPushover({ message: out.message, title, image: out.image, imageType: out.imageType, priority: run.mode === 'live' ? 1 : undefined });
+    const sent = await sendPushover({ message: withExit(out.message), title, image: out.image, imageType: out.imageType, priority: run.mode === 'live' ? 1 : undefined });
     run.steps.find((s) => s.key === 'notify').shot = run.shot;
     step('notify', 'done', `Delivered · request ${sent.request.slice(0, 8)}`);
     run.status = 'delivered';
@@ -615,7 +621,7 @@ async function execute(run, { notify = true, action = 'capture', live = false, l
       }
       await sendPushover({
         title: `MyEmapta · ${what} failed${again ? ' (will retry)' : ''}`,
-        message: `Run ${run.id}: ${err.message}${clickNote}${again ? ` ${again}` : ''}`,
+        message: withExit(`Run ${run.id}: ${err.message}${clickNote}${again ? ` ${again}` : ''}`),
         // A holiday fetch is not time-critical: normal priority, never an emergency.
         priority,
         image,
