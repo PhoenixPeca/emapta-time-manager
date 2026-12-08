@@ -9,6 +9,7 @@ import { sendPushover } from './pushover.js';
 import { afterLogin } from './after-login.js';
 import { ACTIONS, liveAllowed, runShiftAction } from './shift.js';
 import { collectHolidays, markFetchAttempt } from './holidays.js';
+import { loadPlan } from './clockplan.js';
 import { site } from './site.js';
 
 export const STEPS = [
@@ -222,6 +223,21 @@ export function waitForIdle(ms) {
     }, ms);
     events.on('idle', done);
   });
+}
+
+/**
+ * Whether a person chose this clock action, so Emapta's "Start a shift on a Holiday?" may be
+ * answered Clock In: a run started from the panel or the command line, or a calendar day switched
+ * on by hand. Auto-schedule and Weekdays switch on only days the holiday list calls working days,
+ * so a holiday on one of those is one the list missed, and nobody chose to work it.
+ */
+export function chosenByHand(run, plan = loadPlan) {
+  if (!run.calendar) return true;
+  try {
+    return plan().days?.[run.calendar.date]?.manual === true;
+  } catch {
+    return false;
+  }
 }
 
 // Kept by a full reset: the panel's sign-in key (so you stay signed in) and a hand-written
@@ -545,7 +561,7 @@ async function execute(run, { notify = true, action = 'capture', live = false, l
       step('shift', 'active', live ? 'Live' : 'Dry run');
       if (stopReason) throw Object.assign(new Error(stopReason), { step: 'shift' });
       try {
-        const res = await runShiftAction(page, action, { live, note, aborted: stopped });
+        const res = await runShiftAction(page, action, { live, note, aborted: stopped, confirmHoliday: chosenByHand(run) });
         run.clicked = res.clicked;
         run.outcome = res.outcome;
         fs.writeFileSync(path.join(dir, 'shift.png'), res.image);

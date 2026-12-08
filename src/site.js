@@ -69,6 +69,10 @@ const DEFAULTS = {
     progressDialog: ['clocking\\s*(in|out)|please do not reload|do not (exit|close)|processing|saving|please wait'],
     confirmButton: ['^(yes|confirm|proceed|continue|ok|submit)\\b'],
     dialogAboutShift: ['shift|clock|time'],
+    // On a holiday My Shift says so ("My Shift Holiday Feast of the Immaculate Conception…"), and
+    // pressing Clock-in brings up "Start a shift on a Holiday?" with Cancel and Clock In.
+    holiday: ['\\bholiday\\b'],
+    cancelButton: ['^(cancel|no|not now|go back)$'],
     // A notice that asks nothing: every button only closes it. After a press this is Emapta's
     // result screen ("Clock-out Successful ... Done"), which Flutter may announce only as "Alert".
     dismissButton: ['^(done|close|got it|dismiss)$'],

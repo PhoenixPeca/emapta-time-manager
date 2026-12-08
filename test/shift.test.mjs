@@ -538,3 +538,97 @@ test('clock-out confirmed by "Shift Completed" alone when the card shows no time
   assert.ok(polls > 2, 'not called done while the dialog was up');
   delete process.env.ALLOW_CLOCK_ACTIONS;
 });
+
+// 8 Dec 6:45 AM: a Philippine holiday. My Shift reads "Holiday Feast of the Immaculate Conception
+// of Mary"; pressing Clock-in brings up "Start a shift on a Holiday?" (Cancel | Clock In), which
+// Flutter announces only as "Alert".
+const HOLIDAY_CARD = 'My Shift Holiday Feast of the Immaculate Conception of Mary Philippines';
+const HOLIDAY_IN_BTN = { text: 'Clock-in', x: 1281, y: 184, w: 119, h: 52 };
+
+/** The 8 Dec page. `holidayCard: false` plays the same dialog on an ordinary day. */
+function holidayPage({ holidayCard = true } = {}) {
+  const summary = holidayCard ? HOLIDAY_CARD : 'My Shift Regular';
+  const page = {
+    pressed: [],
+    asking: false,
+    async evaluate(fn, arg) {
+      if (arg?.cmd === 'press') {
+        page.pressed.push(arg.pattern);
+        const re = new RegExp(arg.pattern, 'i');
+        if (page.pressed.length === 1) {
+          page.asking = true;
+          return { ok: true, text: HOLIDAY_IN_BTN.text };
+        }
+        // Only the dialog's own "Clock In" answers it; the card's "Clock-in" must not match.
+        if (re.test(HOLIDAY_IN_BTN.text)) throw new Error('pressed the card button twice');
+        if (re.test('Clock In')) page.asking = false;
+        return { ok: true, text: 'Clock In' };
+      }
+      if (arg?.cmd === 'dialog') return page.asking ? { text: 'Alert', buttons: ['Cancel', 'Clock In'] } : null;
+      if (arg?.cmd === 'shift') {
+        if (page.pressed.length < 2) return { card: null, summary, buttons: [HOLIDAY_IN_BTN] };
+        return { card: `${summary} IN: 6:46 AM OUT: --`, buttons: [] };
+      }
+      return null;
+    },
+    async screenshot() { return Buffer.from('png'); },
+  };
+  return page;
+}
+
+test('holiday clock-in chosen by hand: answers "Start a shift on a Holiday?" with Clock In (8 Dec)', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  const page = holidayPage();
+  const notes = [];
+  const res = await runShiftAction(page, 'clock-in', { live: true, note: (m) => notes.push(m), confirmHoliday: true });
+  assert.equal(page.pressed.length, 2); // the card's Clock-in once, then the dialog's Clock In
+  assert.ok(new RegExp(page.pressed[1], 'i').test('Clock In'));
+  assert.ok(!new RegExp(page.pressed[1], 'i').test('Cancel'));
+  assert.equal(res.outcome, 'done');
+  assert.match(res.message, /Clocked in at 6:46 AM · holiday prompt confirmed/);
+  assert.ok(notes.some((n) => /confirmed the holiday prompt with "Clock In"/.test(n)));
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+});
+
+test('holiday clock-in on a day nobody switched on by hand: the question is left unanswered', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  const page = holidayPage();
+  await assert.rejects(
+    runShiftAction(page, 'clock-in', { live: true, note }), // confirmHoliday defaults to false
+    (e) => /holiday/.test(e.message) && /did not clock in/.test(e.message) && e.clicked === true,
+  );
+  assert.equal(page.pressed.length, 1);
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+});
+
+test('the same "Alert" with Cancel | Clock In on an ordinary day is not answered', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  const page = holidayPage({ holidayCard: false });
+  await assert.rejects(
+    runShiftAction(page, 'clock-in', { live: true, note, confirmHoliday: true }),
+    (e) => /does not recognise/.test(e.message) && /Cancel \| Clock In/.test(e.message) && e.clicked === true,
+  );
+  assert.equal(page.pressed.length, 1);
+  delete process.env.ALLOW_CLOCK_ACTIONS;
+});
+
+test('holiday dry run says whether the holiday prompt would be confirmed, and presses nothing', async () => {
+  const page = holidayPage();
+  page.evaluate = ((inner) => async (fn, arg) => (fn.toString().includes('__rehearsal_mark') ? undefined : inner(fn, arg)))(page.evaluate);
+  const yes = await runShiftAction(page, 'clock-in', { live: false, note, confirmHoliday: true });
+  const no = await runShiftAction(page, 'clock-in', { live: false, note });
+  assert.equal(page.pressed.length, 0);
+  assert.match(yes.message, /would confirm Emapta's holiday prompt/);
+  assert.match(no.message, /would not confirm Emapta's holiday prompt/);
+});
+
+test('only a clock-in a person chose may confirm the holiday prompt', async () => {
+  const { chosenByHand } = await import('../src/runner.js');
+  const plan = (day) => () => ({ days: { '2026-12-08': day } });
+  const cal = { calendar: { date: '2026-12-08', which: 'in', attempt: 1 } };
+  assert.equal(chosenByHand({ calendar: null }), true); // panel or command line
+  assert.equal(chosenByHand(cal, plan({ in: true, manual: true })), true); // switched on by hand
+  assert.equal(chosenByHand(cal, plan({ in: true, auto: true })), false); // auto-schedule
+  assert.equal(chosenByHand(cal, plan({ in: true })), false); // Weekdays preset
+  assert.equal(chosenByHand(cal, () => { throw new Error('unreadable'); }), false);
+});
