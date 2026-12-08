@@ -20,6 +20,9 @@ colors:
   ink: "#141413"
   graphite: "#62625c"
   fixer-green: "#26734a"
+  weekend-orange: "#a9470b"
+  weekend-wash: "#fdf0e3"
+  weekend-edge: "#ecbf96"
 typography:
   title:
     fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
@@ -159,6 +162,9 @@ A monochrome film-and-paper palette with two accents: amber edge print and signa
 - **Graphite** (graphite): metadata on paper: field labels, step details, timestamps, muted caption text.
 - **Fixer Green** (fixer-green, ok-on-film on the rail): success text only, the "Sent to Pushover" outcome and the delivered step detail. Never a fill.
 
+### Caution
+- **Weekend Orange** (weekend-orange, on a weekend-wash bed with a weekend-edge border): calendar weekends only, the days where clocking is possible but not recommended. It colours the Sat and Sun weekday labels, a weekend's date code and day name, and the legend swatch; open switches on a weekend take the weekend edge. Past and out-of-window weekends stay neutral, because nothing can be scheduled there. It is a caution, not a failure, so it never replaces signal red, and it is never used outside the calendar.
+
 ### Named Rules
 **The Solid Frame Rule.** Outcome is shown by the frame itself: ink for delivered, red for failed. No hand-drawn marks (loops, rings, crosses) anywhere.
 
@@ -232,6 +238,9 @@ The large print of the current run. Delivered: the dashboard crop in a solid ink
 ### Contact Strip (signature)
 Six cells, one per step, same aspect ratio. Each thumbnail is square-cornered with a hairline; under it an amber-on-paper frame code, a 600 step label, and a graphite detail line, all 13px. Pending and skipped cells are unexposed black. The active cell glows with a pulsing amber safelight. A newly finished cell's image develops from black (brightness 0.04, blur 5px) to full over 1.8s. A failed cell gets a red border and a drawn red cross. Clickable thumbnails show a zoom-in cursor and a darker border on hover; the pressed one gets an ink ring.
 
+### Calendar
+Two months ahead (today through the same date two months later), one section per month. Each section opens with a pinned head on print paper: the month name in 15px 650 ink with the year in graphite 400, and the Sun to Sat edge-print row (graphite; Sat and Sun in weekend orange). The head stays at the top while its month scrolls and gives way to the next. A week that spans two months is split between them; invisible blank cells keep the columns. Day cells are square-cornered white prints with a paper-line hairline and a 112px floor: an edge-amber-on-paper date code, the day name in graphite, holiday tags, then the In and Out switches. Weekends lie on the weekend wash with a weekend-edge border. Days outside the window are dashed and empty. Today's code is a filled ink tag in an ink-bordered cell. The legend (PH, AU, weekend swatch) sits above the first month, so it is read before the grid. On narrow screens the weekday rows hide and days stack in one column under their pinned month name.
+
 ### Toast
 A film-black panel at the bottom right, 6px radius, slides up 8px and fades in; turns grease red for errors.
 
@@ -250,4 +259,4 @@ A film-black panel at the bottom right, 6px radius, slides up 8px and fades in; 
 - **Don't** put frames in cards: no rounded corners, padding wrappers, or drop shadows around a print.
 - **Don't** express run or step status as filled pills or badges; use the mark, a text line, or the frame's own state.
 - **Don't** use hand-drawn marks (loops, rings, crosses); outcome is the frame's own border.
-- **Don't** introduce a second metadata size or a second accent hue.
+- **Don't** introduce a second metadata size or a second accent hue. Weekend orange is the one sanctioned caution hue, and it stays inside the calendar.

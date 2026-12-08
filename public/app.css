@@ -29,6 +29,10 @@
   --amber-dim: #a8865a;
   --grease: #d3301f;
   --ok: #26734a;
+  /* Weekends in the calendar: clocking is possible but not recommended. */
+  --weekend: #a9470b;
+  --weekend-wash: #fdf0e3;
+  --weekend-edge: #ecbf96;
   --film-text: #e7e5df;
   --film-muted: #9a978f;
 
@@ -244,12 +248,26 @@ body[data-view="calendar"] .run-only { display: none !important; }
 .cal-times { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 16px; }
 .cal-times .field input { min-width: 0; width: 130px; font-variant-numeric: tabular-nums; }
 .cal-holidays-meta { font-size: var(--meta); color: var(--graphite); display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+/* One section per month. Its name and weekday row stay pinned while that month scrolls past. */
+.cal-months { display: grid; gap: 26px; }
+.cal-month-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--paper);
+  padding: 10px 0 8px;
+  display: grid;
+  gap: 10px;
+}
+.cal-month-h { font-size: 15px; font-weight: 650; line-height: 1.3; letter-spacing: -.005em; }
+.cal-month-h .yr { font-weight: 400; color: var(--graphite); }
 .cal-weekdays, .cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; }
 .cal-weekdays span { font: 700 var(--meta)/1 var(--edge); letter-spacing: .1em; text-transform: uppercase; color: var(--graphite); padding-left: 2px; }
+.cal-weekdays .wk { color: var(--weekend); }
 .cal-grid { list-style: none; margin: 0; padding: 0; }
 
 .day {
-  min-height: 148px;
+  min-height: 112px;
   border: 1px solid var(--paper-line);
   background: #fff;
   padding: 10px 10px 10px;
@@ -258,8 +276,13 @@ body[data-view="calendar"] .run-only { display: none !important; }
   gap: 8px;
   min-width: 0;
 }
-.day.weekend { background: var(--paper); }
+.day.weekend { background: var(--weekend-wash); border-color: var(--weekend-edge); }
+.day.weekend .day-code, .day.weekend .day-dow { color: var(--weekend); }
+/* Open weekend switches take the weekend edge; :where keeps the shared chip hover in charge. */
+.day.weekend .chip:where(:not([aria-pressed="true"]):not(:disabled)) { border-color: var(--weekend-edge); }
+.day.blank { border: 0; background: none; min-height: 0; }
 .day.outside { background: transparent; border-style: dashed; border-color: #e3e1da; }
+.day.outside .day-dow { color: var(--graphite); }
 .day.outside .day-actions, .day.outside .day-hols { display: none; }
 .day-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
 .day-code { font: 700 var(--meta)/1.2 var(--edge); letter-spacing: .08em; text-transform: uppercase; color: #94600f; position: relative; }
@@ -310,6 +333,7 @@ body[data-view="calendar"] .run-only { display: none !important; }
 .chip .ic { width: 12px; height: 12px; flex: none; }
 .cal-legend { font-size: 12px; color: var(--graphite); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .legend-sep { width: 10px; }
+.wk-swatch { width: 14px; height: 14px; border: 1px solid var(--weekend-edge); background: var(--weekend-wash); border-radius: 3px; flex: none; }
 
 /* My Shift actions */
 .shift-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; padding-bottom: 2px; }
@@ -532,7 +556,7 @@ button.thumb:hover { border-color: #a9a69c; }
   .cal-weekdays { display: none; }
   .cal-grid { grid-template-columns: minmax(0, 1fr); }
   .day { min-height: 0; grid-template-rows: auto auto auto; }
-  .day.outside { display: none; }
+  .day.outside, .day.blank { display: none; }
   figcaption { white-space: normal; flex-wrap: wrap; row-gap: 6px; right: 0; }
   .strip { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 18px; }
 }

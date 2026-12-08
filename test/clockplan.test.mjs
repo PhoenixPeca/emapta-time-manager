@@ -1,18 +1,19 @@
 // Offline tests for the clock calendar's date logic. Fixed clocks, Asia/Manila (UTC+8).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dueNow, minutesToNextAction, nextAction, retryReady, setDay, setTimes, windowDates, zonedNow } from '../src/clockplan.js';
+import { addMonths, applyPreset, dueNow, minutesToNextAction, nextAction, retryReady, setDay, setTimes, windowDates, zonedNow } from '../src/clockplan.js';
 
 const plan = () => ({ timezone: 'Asia/Manila', times: { in: '06:45', out: '16:05' }, graceMinutes: 45, warmupMinutes: 10, days: {} });
 // Manila wall-clock time -> Date
 const at = (date, hhmm) => new Date(`${date}T${hhmm}:00+08:00`);
 
-test('window is today plus 14 days, in Manila time', () => {
+test('window is today through the same date two months ahead, in Manila time', () => {
   // 23:30 UTC on Nov 30 is already Dec 1 in Manila.
   const dates = windowDates(plan(), new Date('2026-11-30T23:30:00Z'));
-  assert.equal(dates.length, 15);
   assert.equal(dates[0], '2026-12-01');
-  assert.equal(dates.at(-1), '2026-12-15');
+  assert.equal(dates.at(-1), '2027-02-01');
+  assert.equal(dates.length, 63);
+  assert.ok(dates.every((d, i) => i === 0 || Date.parse(d) - Date.parse(dates[i - 1]) === 86400000));
   assert.deepEqual(zonedNow('Asia/Manila', at('2026-12-01', '06:45')), { date: '2026-12-01', minutes: 405 });
 });
 
@@ -22,8 +23,17 @@ test('setDay accepts days in the window and refuses others', () => {
   setDay(p, '2026-12-02', { in: true, out: true }, now);
   assert.deepEqual([p.days['2026-12-02'].in, p.days['2026-12-02'].out], [true, true]);
   assert.throws(() => setDay(p, '2026-11-30', { in: true }, now), /outside/);
-  assert.throws(() => setDay(p, '2026-12-16', { in: true }, now), /outside/);
   setDay(p, '2026-12-15', { out: true }, now);
+  setDay(p, '2027-02-01', { in: true }, now); // two months ahead: the last day
+  assert.throws(() => setDay(p, '2027-02-02', { in: true }, now), /outside/);
+});
+
+test('two months ahead holds to the end of a shorter month', () => {
+  assert.equal(addMonths('2026-12-31', 2), '2027-02-28');
+  assert.equal(addMonths('2027-12-31', 2), '2028-02-29'); // leap year
+  assert.equal(addMonths('2026-12-08', 2), '2027-02-08');
+  assert.equal(addMonths('2026-11-30', 2), '2027-01-30');
+  assert.equal(windowDates(plan(), at('2026-12-31', '09:00')).at(-1), '2027-02-28');
 });
 
 test('cannot schedule an action whose time (plus grace) has passed today', () => {
@@ -242,6 +252,24 @@ test('a preset hands days back to auto-schedule', () => {
   assert.equal(p.days['2026-12-04'].manual, undefined);
   autoSchedule(p, hols(), now);
   assert.deepEqual([p.days['2026-12-04'].in, p.days['2026-12-04'].out], [true, true]);
+});
+
+test('Weekdays skips PH holidays and leaves a year without a holiday list alone', () => {
+  const p = plan();
+  const now = at('2026-12-08', '20:00');
+  setDay(p, '2027-01-05', { in: true }, now); // a hand-set day in the unpublished year
+  const { unknown } = applyPreset(p, 'weekdays', hols([{ date: '2026-12-25', country: 'PH', name: 'Christmas Day' }]), now);
+  assert.deepEqual([p.days['2026-12-09'].in, p.days['2026-12-09'].out], [true, true]); // Wednesday
+  assert.deepEqual([p.days['2026-12-12'].in, p.days['2026-12-12'].out], [false, false]); // Saturday
+  assert.deepEqual([p.days['2026-12-25'].in, p.days['2026-12-25'].out], [false, false]); // PH holiday
+  // 2027's list isn't published: New Year's Day is not switched on, and the hand-set day stays.
+  assert.equal(p.days['2027-01-01'], undefined);
+  assert.deepEqual([p.days['2027-01-05'].in, p.days['2027-01-05'].manual], [true, true]);
+  assert.equal(unknown[0], '2027-01-01');
+  assert.equal(unknown.at(-1), '2027-02-08');
+  // Clear turns everything off, whatever the year.
+  applyPreset(p, 'clear', hols(), now);
+  assert.equal(p.days['2027-01-05'].in, false);
 });
 
 test('prunePlan keeps 14 days of history', () => {

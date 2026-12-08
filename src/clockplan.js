@@ -5,7 +5,8 @@ import path from 'node:path';
 import { DATA_DIR, TIMEZONE, writeJsonAtomic } from './config.js';
 
 const FILE = path.join(DATA_DIR, 'clock-plan.json');
-export const WINDOW_DAYS = 14; // today plus the next 14 days
+// The schedulable window: today through the same date this many months ahead.
+export const WINDOW_MONTHS = 2;
 // Days, runs and screenshots older than this are deleted by the daily cleanup.
 export const RETAIN_DAYS = 14;
 // A clock action that failed before anything was pressed is tried again (still inside the grace
@@ -81,10 +82,20 @@ export function addDays(date, n) {
   return d.toISOString().slice(0, 10);
 }
 
-/** The schedulable window: today through today + 14, in the plan's time zone. */
+/** The same date `n` months later, held to that month's last day (31 Dec + 2 months = 28 Feb). */
+export function addMonths(date, n) {
+  const [y, m, d] = date.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(y, m - 1 + n + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m - 1 + n, Math.min(d, lastDay))).toISOString().slice(0, 10);
+}
+
+/** The schedulable window: today through the same date WINDOW_MONTHS ahead, in the plan's time zone. */
 export function windowDates(plan, now = new Date()) {
   const today = zonedNow(plan.timezone, now).date;
-  return Array.from({ length: WINDOW_DAYS + 1 }, (_, i) => addDays(today, i));
+  const last = addMonths(today, WINDOW_MONTHS);
+  const dates = [];
+  for (let d = today; d <= last; d = addDays(d, 1)) dates.push(d);
+  return dates;
 }
 
 const ACTION_KEY = { in: 'clock-in', out: 'clock-out' };
@@ -99,7 +110,7 @@ const ACTION_KEY = { in: 'clock-in', out: 'clock-out' };
  */
 export function setDay(plan, date, changes, now = new Date(), { by = 'hand' } = {}) {
   const dates = windowDates(plan, now);
-  if (!dates.includes(date)) throw Object.assign(new Error(`${date} is outside the next ${WINDOW_DAYS} days`), { code: 'BAD' });
+  if (!dates.includes(date)) throw Object.assign(new Error(`${date} is outside the calendar (${dates[0]} to ${dates.at(-1)})`), { code: 'BAD' });
   const { date: today, minutes } = zonedNow(plan.timezone, now);
   const day = plan.days[date] || { in: false, out: false, results: {} };
   for (const which of ['in', 'out']) {
@@ -170,6 +181,37 @@ export function autoSchedule(plan, holidays, now = new Date()) {
     }
   }
   return changes;
+}
+
+/**
+ * Weekdays or Clear over the whole window. Weekdays turns on Monday to Friday except Philippine
+ * holidays and turns the rest off; Clear turns everything off. Both hand each day back to
+ * auto-schedule. Weekdays leaves alone any day in a year whose holiday list isn't loaded (it can't
+ * tell which of those are holidays: in December the window reaches January before MyEmapta
+ * publishes the new year's list). Actions that already ran, or are too late today, stay as they are.
+ * @returns {{ skipped: string[], unknown: string[] }} "date which" left as they were, and dates left for a missing list
+ */
+export function applyPreset(plan, preset, holidays, now = new Date()) {
+  const ph = new Set((holidays?.holidays || []).filter((h) => h.country === 'PH').map((h) => h.date));
+  const years = new Set(holidays?.fetchedAt ? holidays.years || [] : []);
+  const skipped = [];
+  const unknown = [];
+  for (const date of windowDates(plan, now)) {
+    if (preset === 'weekdays' && !years.has(date.slice(0, 4))) {
+      unknown.push(date);
+      continue;
+    }
+    const wd = weekday(date);
+    const on = preset === 'weekdays' && wd >= 1 && wd <= 5 && !ph.has(date);
+    for (const which of ['in', 'out']) {
+      try {
+        setDay(plan, date, { [which]: on }, now, { by: 'preset' });
+      } catch {
+        skipped.push(`${date} ${which}`);
+      }
+    }
+  }
+  return { skipped, unknown };
 }
 
 export function setTimes(plan, times) {

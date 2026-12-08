@@ -9,7 +9,7 @@ import { applyAutoSchedule, initScheduler, nextRun, schedulerHealth, stopSchedul
 import { testImap } from './imap.js';
 import { sendPushover } from './pushover.js';
 import { liveAllowed } from './shift.js';
-import { addDays, autoVerdict, isReviewed, minutesToNextAction, loadPlan, markReviewed, nextAction, nextWeekStart, savePlan, setDay, setTimes, windowDates, zonedNow } from './clockplan.js';
+import { addDays, applyPreset, autoVerdict, isReviewed, minutesToNextAction, loadPlan, markReviewed, nextAction, nextWeekStart, savePlan, setDay, setTimes, windowDates, zonedNow } from './clockplan.js';
 import { loadHolidays, manualCooldownLeft } from './holidays.js';
 import { siteStatus } from './site.js';
 import { checkBrowser, healthStatus, startHealthChecks, stopHealthChecks } from './health.js';
@@ -269,28 +269,16 @@ app.put('/api/calendar/auto', (req, res) => {
   res.json({ ...calendarState(), autoChanged: changes.length });
 });
 
-// Presets over the whole window: weekdays that are not Philippine holidays, or clear everything.
-// Both hand every day back to auto-schedule; Clear also switches auto-schedule off, so the
-// calendar stays empty.
+// Presets over the whole window (clockplan.js applyPreset): weekdays that are not Philippine
+// holidays, or clear everything. Clear also switches auto-schedule off, so the calendar stays empty.
 app.post('/api/calendar/preset', (req, res) => {
   const { preset } = req.body || {};
+  if (!['weekdays', 'clear'].includes(preset)) return res.status(400).json({ error: 'Expected { preset: "weekdays"|"clear" }' });
   const plan = loadPlan();
   if (preset === 'clear') plan.autoWeekdays = false;
-  const hol = new Set(loadHolidays().holidays.filter((h) => h.country === 'PH').map((h) => h.date));
-  const skipped = [];
-  for (const date of windowDates(plan)) {
-    const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
-    const on = preset === 'weekdays' ? weekday >= 1 && weekday <= 5 && !hol.has(date) : false;
-    for (const which of ['in', 'out']) {
-      try {
-        setDay(plan, date, { [which]: on }, new Date(), { by: 'preset' });
-      } catch {
-        skipped.push(`${date} ${which}`);
-      }
-    }
-  }
+  const { skipped, unknown } = applyPreset(plan, preset, loadHolidays());
   savePlan(plan);
-  res.json({ ...calendarState(), skipped });
+  res.json({ ...calendarState(), skipped, unknown });
 });
 
 // Confirm next week as it stands (stops this week's reminders).

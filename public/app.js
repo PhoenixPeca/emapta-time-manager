@@ -508,8 +508,32 @@ function chipFor(date, which, day) {
     why = `Too late for today: the ${time} clock-${which} can start until ${until} at the latest. Times are set above and apply to every day.`;
   }
   return `<button class="chip" type="button" data-date="${date}" data-which="${which}" aria-pressed="${on}" ${past ? 'disabled' : ''}${why ? ` title="${esc(why)}"` : ''}
-    aria-label="Clock-${which} ${date} ${time}${why ? `. ${esc(why)}` : ''}">
+    aria-label="Clock-${which} ${date} ${time}${isWeekend(date) ? ', weekend, not recommended' : ''}${why ? `. ${esc(why)}` : ''}">
     <span>${label}</span><span class="t">${short}</span></button>`;
+}
+
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const isWeekend = (date) => dow(date) % 6 === 0;
+const WEEKEND_NOTE = "Weekend: clocking in or out isn't recommended.";
+
+function dayCell(d, first, last) {
+  const inWindow = d >= first && d <= last;
+  const day = cal.days[d] || { in: false, out: false, results: {} };
+  const hols = cal.holidays.filter((h) => h.date === d);
+  const [, m, dd] = d.split('-');
+  const weekend = isWeekend(d);
+  const owner = inWindow && cal.autoWeekdays ? (day.manual ? 'Set by hand. Auto-schedule leaves this day alone.' : day.auto ? 'Switched on by auto-schedule.' : '') : '';
+  const title = [inWindow && weekend ? WEEKEND_NOTE : '', owner].filter(Boolean).join(' ');
+  const cls = ['day', inWindow ? '' : 'outside', weekend ? 'weekend' : '', d === cal.today ? 'today' : '', d < cal.today ? 'past' : '']
+    .filter(Boolean)
+    .join(' ');
+  return `<li class="${cls}"${title ? ` title="${esc(title)}"` : ''}>
+      <div class="day-head"><span class="day-code">${MONTHS[Number(m) - 1]} ${dd}</span><span class="day-dow">${d === cal.today ? 'Today' : DOW[dow(d)]}</span></div>
+      <ul class="day-hols">${hols
+        .map((h) => `<li title="${esc(h.type)}"><span class="hol-tag ${h.country.toLowerCase()}">${esc(h.country)}</span><span class="name">${esc(h.name)}</span></li>`)
+        .join('')}</ul>
+      ${inWindow ? `<div class="day-actions">${chipFor(d, 'in', day)}${chipFor(d, 'out', day)}</div>` : ''}
+    </li>`;
 }
 
 function renderCalendar() {
@@ -518,26 +542,27 @@ function renderCalendar() {
   const last = cal.dates.at(-1);
   const start = addDays(first, -dow(first)); // Sunday on or before today
   const end = addDays(last, 6 - dow(last)); // Saturday on or after the last day
-  const holidaysOn = (date) => cal.holidays.filter((h) => h.date === date);
-  const cells = [];
+  // One section per month, each with its own name and weekday row (pinned while it scrolls), so two
+  // months stay readable. A week that spans two months is split between them; blanks keep columns.
+  const months = [];
   for (let d = start; d <= end; d = addDays(d, 1)) {
-    const inWindow = d >= first && d <= last;
-    const day = cal.days[d] || { in: false, out: false, results: {} };
-    const hols = holidaysOn(d);
-    const [, m, dd] = d.split('-');
-    const owner = inWindow && cal.autoWeekdays ? (day.manual ? 'Set by hand. Auto-schedule leaves this day alone.' : day.auto ? 'Switched on by auto-schedule.' : '') : '';
-    const cls = ['day', inWindow ? '' : 'outside', dow(d) % 6 === 0 ? 'weekend' : '', d === cal.today ? 'today' : '', d < cal.today ? 'past' : '']
-      .filter(Boolean)
-      .join(' ');
-    cells.push(`<li class="${cls}"${owner ? ` title="${owner}"` : ''}>
-      <div class="day-head"><span class="day-code">${MONTHS[Number(m) - 1]} ${dd}</span><span class="day-dow">${d === cal.today ? 'Today' : DOW[dow(d)]}</span></div>
-      <ul class="day-hols">${hols
-        .map((h) => `<li title="${esc(h.type)}"><span class="hol-tag ${h.country.toLowerCase()}">${esc(h.country)}</span><span class="name">${esc(h.name)}</span></li>`)
-        .join('')}</ul>
-      ${inWindow ? `<div class="day-actions">${chipFor(d, 'in', day)}${chipFor(d, 'out', day)}</div>` : ''}
-    </li>`);
+    const key = d.slice(0, 7);
+    if (months.at(-1)?.key !== key) months.push({ key, days: [] });
+    months.at(-1).days.push(d);
   }
-  $('cal-grid').innerHTML = cells.join('');
+  $('cal-grid').innerHTML = months
+    .map(({ key, days }) => {
+      const [y, m] = key.split('-');
+      const blanks = '<li class="day blank" aria-hidden="true"></li>'.repeat(dow(days[0]));
+      return `<section class="cal-month" aria-labelledby="cal-m-${key}">
+      <div class="cal-month-head">
+        <h2 class="cal-month-h" id="cal-m-${key}">${MONTH_NAMES[Number(m) - 1]} <span class="yr">${y}</span></h2>
+        <div class="cal-weekdays" aria-hidden="true">${DOW.map((n, i) => `<span${i % 6 === 0 ? ' class="wk"' : ''}>${n}</span>`).join('')}</div>
+      </div>
+      <ol class="cal-grid">${blanks}${days.map((d) => dayCell(d, first, last)).join('')}</ol>
+    </section>`;
+    })
+    .join('');
 
   const n = cal.next;
   $('cal-next').className = 'outcome';
@@ -581,6 +606,8 @@ $('cal-grid').addEventListener('click', async (e) => {
   try {
     cal = await api(`/api/calendar/days/${chip.dataset.date}`, { method: 'PUT', body: JSON.stringify({ [chip.dataset.which]: on }) });
     renderCalendar();
+    const d = chip.dataset.date;
+    if (on && isWeekend(d)) toast(`Clock-${chip.dataset.which} on for ${DOW[dow(d)]} ${Number(d.slice(8))} ${MONTHS[Number(d.slice(5, 7)) - 1]} · weekends aren't recommended`);
   } catch (err) {
     chip.setAttribute('aria-pressed', String(!on));
     toast(err.message, true);
@@ -597,17 +624,21 @@ $('cal-confirm').addEventListener('click', async () => {
   }
 });
 
+// Years in the window whose holiday list isn't loaded (Weekdays leaves their days alone).
+const unpublishedYears = () => (cal ? [...new Set(cal.dates.map((d) => d.slice(0, 4)))].filter((y) => !cal.holidaysFetchedAt || !cal.holidayYears.includes(y)) : []);
+
 $('cal-weekdays').addEventListener('click', async () => {
   const ok = await confirmAction({
     title: 'Schedule every weekday?',
-    body: `Turns on clock-in and clock-out for Monday to Friday over the next two weeks, skipping Philippine holidays. Weekends and holidays are turned off, replacing any days you set by hand.${cal?.autoWeekdays ? ' Every day goes back to auto-schedule.' : ''}`,
+    body: `Turns on clock-in and clock-out for Monday to Friday over the next two months, skipping Philippine holidays. Weekends and holidays are turned off, replacing any days you set by hand.${unpublishedYears().length ? ` Days in ${unpublishedYears().join(', ')} are left as they are until MyEmapta publishes that year's holidays.` : ''}${cal?.autoWeekdays ? ' Every day goes back to auto-schedule.' : ''}`,
     confirm: 'Schedule weekdays',
   });
   if (!ok) return;
   try {
     cal = await api('/api/calendar/preset', { method: 'POST', body: JSON.stringify({ preset: 'weekdays' }) });
     renderCalendar();
-    toast('Weekdays selected');
+    const left = cal.unknown?.length || 0;
+    toast(left ? `Weekdays selected · ${left} day${left === 1 ? '' : 's'} left as they were until ${cal.holidaysFetchedAt ? 'their holidays are published' : 'holidays are loaded'}` : 'Weekdays selected');
   } catch (err) {
     toast(err.message, true);
   }
@@ -631,7 +662,7 @@ $('cal-auto').addEventListener('change', async (e) => {
 $('cal-clear').addEventListener('click', async () => {
   const ok = await confirmAction({
     title: 'Clear the calendar?',
-    body: `Turns off every clock-in and clock-out over the next two weeks. Nothing will be clocked until you schedule days again.${cal?.autoWeekdays ? ' Auto-schedule is switched off too, so the calendar stays empty.' : ''}`,
+    body: `Turns off every clock-in and clock-out over the next two months. Nothing will be clocked until you schedule days again.${cal?.autoWeekdays ? ' Auto-schedule is switched off too, so the calendar stays empty.' : ''}`,
     confirm: 'Clear calendar',
   });
   if (!ok) return;
