@@ -9,7 +9,7 @@ import { applyAutoSchedule, initScheduler, nextRun, schedulerHealth, stopSchedul
 import { testImap } from './imap.js';
 import { sendPushover } from './pushover.js';
 import { liveAllowed } from './shift.js';
-import { addDays, applyPreset, autoVerdict, isReviewed, minutesToNextAction, loadPlan, markReviewed, nextAction, nextWeekStart, savePlan, setDay, setTimes, windowDates, zonedNow } from './clockplan.js';
+import { addDays, applyPreset, AUTO_COUNTRIES, autoVerdict, holidaysOn, isReviewed, minutesToNextAction, loadPlan, markReviewed, nextAction, nextWeekStart, savePlan, setDay, setTimes, windowDates, zonedNow } from './clockplan.js';
 import { loadHolidays, manualCooldownLeft } from './holidays.js';
 import { siteStatus } from './site.js';
 import { checkBrowser, healthStatus, startHealthChecks, stopHealthChecks } from './health.js';
@@ -217,13 +217,16 @@ function calendarState() {
     graceMinutes: plan.graceMinutes,
     dates,
     days: Object.fromEntries(dates.map((d) => [d, plan.days[d] || { in: false, out: false, results: {} }])),
-    holidays: hol.holidays.filter((h) => h.date >= dates[0] && h.date <= dates.at(-1)),
+    // Published holidays, plus last year's dates (expectedFrom) for a year not published yet.
+    holidays: dates.flatMap((d) => holidaysOn(d, hol, hol.countries?.length ? hol.countries : AUTO_COUNTRIES).list),
     holidayCountries: hol.countries,
     holidayYears: hol.years || [],
     holidaysFetchedAt: hol.fetchedAt,
     autoWeekdays: plan.autoWeekdays,
-    // Weekdays auto-schedule can't decide yet: their year's holiday list isn't loaded.
+    // Weekdays auto-schedule can't decide yet: no holiday list is loaded at all.
     autoWaiting: dates.filter((d) => autoVerdict(d, hol).unknown && !plan.days[d]?.manual),
+    // Years in the window scheduled on another year's holiday dates, as { year: from }.
+    guessedYears: Object.fromEntries(dates.map((d) => [d.slice(0, 4), holidaysOn(d, hol).from]).filter(([, from]) => from)),
     next: nextAction(plan),
     live: liveAllowed(),
     nextWeek: (() => {

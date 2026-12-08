@@ -530,7 +530,11 @@ function dayCell(d, first, last) {
   return `<li class="${cls}"${title ? ` title="${esc(title)}"` : ''}>
       <div class="day-head"><span class="day-code">${MONTHS[Number(m) - 1]} ${dd}</span><span class="day-dow">${d === cal.today ? 'Today' : DOW[dow(d)]}</span></div>
       <ul class="day-hols">${hols
-        .map((h) => `<li title="${esc(h.type)}"><span class="hol-tag ${h.country.toLowerCase()}">${esc(h.country)}</span><span class="name">${esc(h.name)}</span></li>`)
+        .map((h) =>
+          h.expectedFrom
+            ? `<li class="expected" title="${esc(`Expected: ${h.name} fell on this date in ${h.expectedFrom}. ${d.slice(0, 4)}'s holidays aren't published yet.`)}"><span class="hol-tag ${h.country.toLowerCase()}">${esc(h.country)}</span><span class="name">${esc(h.name)}</span></li>`
+            : `<li title="${esc(h.type)}"><span class="hol-tag ${h.country.toLowerCase()}">${esc(h.country)}</span><span class="name">${esc(h.name)}</span></li>`,
+        )
         .join('')}</ul>
       ${inWindow ? `<div class="day-actions">${chipFor(d, 'in', day)}${chipFor(d, 'out', day)}</div>` : ''}
     </li>`;
@@ -579,9 +583,9 @@ function renderCalendar() {
   if (document.activeElement?.id !== 'cal-in') $('cal-in').value = cal.times.in;
   if (document.activeElement?.id !== 'cal-out') $('cal-out').value = cal.times.out;
   const years = cal.holidayYears.join(', ');
-  const crossesYear = cal.dates.at(-1).slice(0, 4) !== cal.dates[0].slice(0, 4) && !cal.holidayYears.includes(cal.dates.at(-1).slice(0, 4));
+  const guessed = Object.entries(cal.guessedYears || {});
   $('cal-hol-meta').textContent = cal.holidaysFetchedAt
-    ? `Holidays ${years} · Updated ${ago(cal.holidaysFetchedAt)}${crossesYear ? ` · ${cal.dates.at(-1).slice(0, 4)} not yet published` : ''}`
+    ? `Holidays ${years} · Updated ${ago(cal.holidaysFetchedAt)}${guessed.map(([y, from]) => ` · ${y} not yet published, dashed tags are ${from}'s dates`).join('')}`
     : 'Holidays not loaded';
   $('cal-hol-meta').title = 'From MyEmapta Knowledge Center. Updates every Monday at 12:00 PM.';
 
@@ -593,8 +597,8 @@ function renderCalendar() {
   if (cal.autoWeekdays) {
     const waiting = cal.autoWaiting.filter((d) => dow(d) % 6 !== 0);
     note.textContent = waiting.length
-      ? `Auto-schedule on · ${waiting.length} weekday${waiting.length === 1 ? '' : 's'} left for you until ${cal.holidaysFetchedAt ? `the ${[...new Set(waiting.map((d) => d.slice(0, 4)))].join(', ')} holiday list is published` : 'holidays are loaded'}`
-      : 'Auto-schedule on · Weekdays without a PH or AU holiday. Days you change stay as you set them.';
+      ? `Auto-schedule on · ${waiting.length} weekday${waiting.length === 1 ? '' : 's'} left for you until holidays are loaded`
+      : `Auto-schedule on · Weekdays without a PH or AU holiday${guessed.length ? `, using ${guessed.map(([y, from]) => `${from}'s holiday dates for ${y} until its list is published`).join(' and ')}` : ''}. Days you change stay as you set them.`;
   }
 }
 
@@ -624,13 +628,17 @@ $('cal-confirm').addEventListener('click', async () => {
   }
 });
 
-// Years in the window whose holiday list isn't loaded (Weekdays leaves their days alone).
-const unpublishedYears = () => (cal ? [...new Set(cal.dates.map((d) => d.slice(0, 4)))].filter((y) => !cal.holidaysFetchedAt || !cal.holidayYears.includes(y)) : []);
+// How Weekdays treats years whose holiday list isn't published: last year's dates stand in.
+const presetHolidayNote = () => {
+  if (!cal) return '';
+  if (!cal.holidaysFetchedAt) return " Holidays aren't loaded yet, so nothing is switched on until they are.";
+  return Object.entries(cal.guessedYears || {}).map(([y, from]) => ` ${y}'s holidays aren't published yet, so ${from}'s dates are skipped instead.`).join('');
+};
 
 $('cal-weekdays').addEventListener('click', async () => {
   const ok = await confirmAction({
     title: 'Schedule every weekday?',
-    body: `Turns on clock-in and clock-out for Monday to Friday over the next two months, skipping Philippine holidays. Weekends and holidays are turned off, replacing any days you set by hand.${unpublishedYears().length ? ` Days in ${unpublishedYears().join(', ')} are left as they are until MyEmapta publishes that year's holidays.` : ''}${cal?.autoWeekdays ? ' Every day goes back to auto-schedule.' : ''}`,
+    body: `Turns on clock-in and clock-out for Monday to Friday over the next two months, skipping Philippine holidays. Weekends and holidays are turned off, replacing any days you set by hand.${presetHolidayNote()}${cal?.autoWeekdays ? ' Every day goes back to auto-schedule.' : ''}`,
     confirm: 'Schedule weekdays',
   });
   if (!ok) return;
@@ -638,7 +646,7 @@ $('cal-weekdays').addEventListener('click', async () => {
     cal = await api('/api/calendar/preset', { method: 'POST', body: JSON.stringify({ preset: 'weekdays' }) });
     renderCalendar();
     const left = cal.unknown?.length || 0;
-    toast(left ? `Weekdays selected · ${left} day${left === 1 ? '' : 's'} left as they were until ${cal.holidaysFetchedAt ? 'their holidays are published' : 'holidays are loaded'}` : 'Weekdays selected');
+    toast(left ? `Holidays aren't loaded yet · ${left} day${left === 1 ? '' : 's'} left as they were` : 'Weekdays selected');
   } catch (err) {
     toast(err.message, true);
   }

@@ -189,7 +189,7 @@ test('schedules follow Manila time on a server in any other time zone', async ()
 });
 
 // ---- Auto-schedule and pruning ----
-import { autoSchedule, prunePlan } from '../src/clockplan.js';
+import { autoSchedule, holidaysOn, prunePlan } from '../src/clockplan.js';
 
 const hols = (list = []) => ({ fetchedAt: '2026-12-01T00:00:00Z', years: ['2026'], holidays: list });
 
@@ -213,15 +213,48 @@ test('auto-schedule fills weekdays without a PH or AU holiday, and nothing else'
   assert.equal(p.reviewedWeeks, undefined, 'auto-schedule does not confirm weeks');
 });
 
-test('auto-schedule is off by default and needs the holiday list for that year', () => {
-  const now = at('2026-12-28', '05:00'); // window reaches into January 2027
+test('auto-schedule is off by default and needs a holiday list', () => {
+  const now = at('2026-12-28', '05:00');
   assert.deepEqual(autoSchedule(plan(), hols(), now), []);
-  const p = { ...plan(), autoWeekdays: true };
-  autoSchedule(p, hols(), now);
-  assert.equal(p.days['2026-12-29']?.in, true);
-  assert.equal(p.days['2027-01-04'], undefined, '2027 list not loaded: left alone');
   const q = { ...plan(), autoWeekdays: true };
-  assert.deepEqual(autoSchedule(q, { fetchedAt: null, years: [], holidays: [] }, now), []);
+  assert.deepEqual(autoSchedule(q, { fetchedAt: null, years: [], holidays: [] }, now), [], 'no list at all: nothing');
+});
+
+test('auto-schedule fills a year not yet published, skipping last year\'s holiday dates', () => {
+  const now = at('2026-12-28', '05:00'); // window: 28 Dec 2026 .. 28 Feb 2027; only 2026 is published
+  const list2026 = hols([
+    { date: '2026-01-01', country: 'PH', name: "New Year's Day" },
+    { date: '2026-01-26', country: 'AU', name: 'Australia Day' },
+    { date: '2026-02-17', country: 'PH', name: 'Chinese New Year' }, // moves every year
+  ]);
+  const p = { ...plan(), autoWeekdays: true };
+  autoSchedule(p, list2026, now);
+  const on = (d) => [p.days[d]?.in, p.days[d]?.out];
+  assert.deepEqual(on('2026-12-29'), [true, true]);
+  assert.deepEqual(on('2027-01-01'), [undefined, undefined]); // New Year's Day, from 2026's date
+  assert.deepEqual(on('2027-01-04'), [true, true]); // an ordinary Monday
+  assert.deepEqual(on('2027-01-26'), [undefined, undefined]); // Australia Day
+  assert.deepEqual(on('2027-02-17'), [undefined, undefined]); // guessed from 2026, wrongly
+  assert.deepEqual(on('2027-02-26'), [true, true]); // Friday near the end of the window
+  assert.deepEqual(on('2027-02-27'), [undefined, undefined]); // Saturday
+  // 2027's list arrives: the wrong guess is switched on, a newly known holiday switched off.
+  const list2027 = { fetchedAt: '2027-01-04T04:00:00Z', years: ['2027'], holidays: [
+    { date: '2027-01-01', country: 'PH', name: "New Year's Day" },
+    { date: '2027-01-26', country: 'AU', name: 'Australia Day' },
+    { date: '2027-02-08', country: 'PH', name: 'Chinese New Year' },
+  ] };
+  autoSchedule(p, list2027, now);
+  assert.deepEqual(on('2027-02-17'), [true, true]);
+  assert.deepEqual(on('2027-02-08'), [false, false]);
+  assert.deepEqual(on('2027-01-01'), [undefined, undefined]);
+});
+
+test('holidays for a year not yet published come from the latest published year', () => {
+  const list = hols([{ date: '2026-01-01', country: 'PH', name: "New Year's Day" }, { date: '2026-01-01', country: 'US', name: 'Other' }]);
+  assert.deepEqual(holidaysOn('2027-01-01', list), { known: true, from: '2026', list: [{ date: '2027-01-01', country: 'PH', name: "New Year's Day", expectedFrom: '2026' }] });
+  assert.deepEqual(holidaysOn('2026-01-01', list).list.map((h) => h.date), ['2026-01-01']); // published: as listed
+  assert.deepEqual(holidaysOn('2027-01-02', list), { known: true, from: '2026', list: [] });
+  assert.deepEqual(holidaysOn('2027-01-01', { fetchedAt: null, years: [], holidays: [] }), { known: false, list: [] });
 });
 
 test('auto-schedule never touches days set by hand, and never adds an action whose warm-up has begun', () => {
@@ -254,22 +287,27 @@ test('a preset hands days back to auto-schedule', () => {
   assert.deepEqual([p.days['2026-12-04'].in, p.days['2026-12-04'].out], [true, true]);
 });
 
-test('Weekdays skips PH holidays and leaves a year without a holiday list alone', () => {
+test('Weekdays skips PH holidays, using last year\'s dates for a year not yet published', () => {
   const p = plan();
-  const now = at('2026-12-08', '20:00');
-  setDay(p, '2027-01-05', { in: true }, now); // a hand-set day in the unpublished year
-  const { unknown } = applyPreset(p, 'weekdays', hols([{ date: '2026-12-25', country: 'PH', name: 'Christmas Day' }]), now);
-  assert.deepEqual([p.days['2026-12-09'].in, p.days['2026-12-09'].out], [true, true]); // Wednesday
-  assert.deepEqual([p.days['2026-12-12'].in, p.days['2026-12-12'].out], [false, false]); // Saturday
-  assert.deepEqual([p.days['2026-12-25'].in, p.days['2026-12-25'].out], [false, false]); // PH holiday
-  // 2027's list isn't published: New Year's Day is not switched on, and the hand-set day stays.
-  assert.equal(p.days['2027-01-01'], undefined);
-  assert.deepEqual([p.days['2027-01-05'].in, p.days['2027-01-05'].manual], [true, true]);
-  assert.equal(unknown[0], '2027-01-01');
-  assert.equal(unknown.at(-1), '2027-02-08');
-  // Clear turns everything off, whatever the year.
-  applyPreset(p, 'clear', hols(), now);
+  const now = at('2026-12-08', '20:00'); // window: 8 Dec 2026 .. 8 Feb 2027
+  setDay(p, '2027-01-05', { in: true }, now); // by hand: Weekdays replaces it
+  const list = hols([{ date: '2026-12-25', country: 'PH', name: 'Christmas Day' }, { date: '2026-01-01', country: 'PH', name: "New Year's Day" }, { date: '2026-01-26', country: 'AU', name: 'Australia Day' }]);
+  const { unknown } = applyPreset(p, 'weekdays', list, now);
+  const on = (d) => [p.days[d].in, p.days[d].out];
+  assert.deepEqual(unknown, []);
+  assert.deepEqual(on('2026-12-09'), [true, true]); // Wednesday
+  assert.deepEqual(on('2026-12-12'), [false, false]); // Saturday
+  assert.deepEqual(on('2026-12-25'), [false, false]); // PH holiday
+  assert.deepEqual(on('2027-01-01'), [false, false]); // New Year's Day, from 2026's date
+  assert.deepEqual(on('2027-01-26'), [true, true]); // AU holidays don't count for Weekdays
+  assert.deepEqual([...on('2027-01-05'), p.days['2027-01-05'].manual], [true, true, undefined]);
+  // Clear turns everything off.
+  applyPreset(p, 'clear', list, now);
   assert.equal(p.days['2027-01-05'].in, false);
+  // With no holiday list at all, Weekdays changes nothing.
+  const q = plan();
+  assert.equal(applyPreset(q, 'weekdays', { fetchedAt: null, years: [], holidays: [] }, now).unknown.length, 63);
+  assert.deepEqual(q.days, {});
 });
 
 test('prunePlan keeps 14 days of history', () => {

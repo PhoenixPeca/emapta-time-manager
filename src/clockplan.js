@@ -130,20 +130,38 @@ export function setDay(plan, date, changes, now = new Date(), { by = 'hand' } = 
 }
 
 // ---- Auto-schedule ---------------------------------------------------------------------------
-// When on, every weekday with no Philippine or Australian holiday gets both actions switched on.
-// Weekends and holidays are left alone for people to decide, as is any day changed by hand.
-// It acts only on days whose year's holiday list has been loaded (an unknown holiday must never
-// be clocked), and never switches on an action today whose warm-up has already begun.
+// When on, every weekday with no Philippine or Australian holiday gets both actions switched on,
+// across the whole window, and again each day as a new day enters it. Weekends and holidays are
+// left alone for people to decide, as is any day changed by hand. It never switches on an action
+// today whose warm-up has already begun.
 export const AUTO_COUNTRIES = ['PH', 'AU'];
+
+/**
+ * The holidays on a date. From that year's list once MyEmapta has published it. Until then (the
+ * window reaches January while only this year's list is out), from the latest published year on
+ * the same day and month: fixed-date holidays such as New Year's Day and Australia Day repeat, and
+ * any guess is put right when the real list arrives. With no list loaded at all, nothing is known.
+ * @returns {{ known: boolean, from?: string, list: object[] }} `from`: the year used for a guess
+ */
+export function holidaysOn(date, holidays, countries = AUTO_COUNTRIES) {
+  const years = holidays?.fetchedAt ? holidays.years || [] : [];
+  const all = (holidays?.holidays || []).filter((h) => countries.includes(h.country));
+  if (years.includes(date.slice(0, 4))) return { known: true, list: all.filter((h) => h.date === date) };
+  const from = [...years].sort().at(-1);
+  if (!from) return { known: false, list: [] };
+  const same = `${from}${date.slice(4)}`;
+  return { known: true, from, list: all.filter((h) => h.date === same).map((h) => ({ ...h, date, expectedFrom: from })) };
+}
 
 /** Whether a day is a working day for auto-schedule, or why not (for display). */
 export function autoVerdict(date, holidays) {
   const wd = weekday(date);
   if (wd === 0 || wd === 6) return { working: false, reason: 'weekend' };
-  if (!holidays?.fetchedAt || !(holidays.years || []).includes(date.slice(0, 4))) return { working: false, reason: 'unknown', unknown: true };
-  const hol = (holidays.holidays || []).find((h) => h.date === date && AUTO_COUNTRIES.includes(h.country));
-  if (hol) return { working: false, reason: `${hol.country} holiday: ${hol.name}` };
-  return { working: true };
+  const on = holidaysOn(date, holidays);
+  if (!on.known) return { working: false, reason: 'unknown', unknown: true };
+  const hol = on.list[0];
+  if (hol) return { working: false, reason: `${hol.country} holiday: ${hol.name}${on.from ? ` (its date in ${on.from})` : ''}`, from: on.from };
+  return { working: true, from: on.from };
 }
 
 /**
@@ -185,24 +203,23 @@ export function autoSchedule(plan, holidays, now = new Date()) {
 
 /**
  * Weekdays or Clear over the whole window. Weekdays turns on Monday to Friday except Philippine
- * holidays and turns the rest off; Clear turns everything off. Both hand each day back to
- * auto-schedule. Weekdays leaves alone any day in a year whose holiday list isn't loaded (it can't
- * tell which of those are holidays: in December the window reaches January before MyEmapta
- * publishes the new year's list). Actions that already ran, or are too late today, stay as they are.
- * @returns {{ skipped: string[], unknown: string[] }} "date which" left as they were, and dates left for a missing list
+ * holidays (for a year not yet published, last year's dates: see holidaysOn) and turns the rest
+ * off; Clear turns everything off. Both hand each day back to auto-schedule. With no holiday list
+ * loaded at all, Weekdays changes nothing. Actions that already ran, or are too late today, stay
+ * as they are.
+ * @returns {{ skipped: string[], unknown: string[] }} "date which" left as they were, and dates left for want of any list
  */
 export function applyPreset(plan, preset, holidays, now = new Date()) {
-  const ph = new Set((holidays?.holidays || []).filter((h) => h.country === 'PH').map((h) => h.date));
-  const years = new Set(holidays?.fetchedAt ? holidays.years || [] : []);
   const skipped = [];
   const unknown = [];
   for (const date of windowDates(plan, now)) {
-    if (preset === 'weekdays' && !years.has(date.slice(0, 4))) {
+    const ph = preset === 'weekdays' ? holidaysOn(date, holidays, ['PH']) : null;
+    if (ph && !ph.known) {
       unknown.push(date);
       continue;
     }
     const wd = weekday(date);
-    const on = preset === 'weekdays' && wd >= 1 && wd <= 5 && !ph.has(date);
+    const on = preset === 'weekdays' && wd >= 1 && wd <= 5 && !ph.list.length;
     for (const which of ['in', 'out']) {
       try {
         setDay(plan, date, { [which]: on }, now, { by: 'preset' });

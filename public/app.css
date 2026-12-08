@@ -296,6 +296,10 @@ body[data-view="calendar"] .run-only { display: none !important; }
 .hol-tag { font: 700 11px/1 var(--edge); letter-spacing: .06em; padding: 2px 4px 2px; border-radius: 3px; flex: none; }
 .hol-tag.ph { background: var(--grease); color: #fff; }
 .hol-tag.au { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+/* A holiday expected from last year's date (this year's list isn't published): a dashed tag. */
+.day-hols li.expected .hol-tag { background: transparent; box-shadow: none; outline: 1px dashed currentColor; outline-offset: -1px; }
+.day-hols li.expected .hol-tag.ph { color: var(--grease); }
+.day-hols li.expected .name { color: var(--graphite); }
 
 .day-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .chip {
