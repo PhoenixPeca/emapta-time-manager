@@ -9,7 +9,7 @@ import { applyAutoSchedule, initScheduler, nextRun, schedulerHealth, stopSchedul
 import { testImap } from './imap.js';
 import { sendPushover } from './pushover.js';
 import { liveAllowed } from './shift.js';
-import { addDays, applyPreset, AUTO_COUNTRIES, autoVerdict, holidaysOn, isReviewed, minutesToNextAction, loadPlan, markReviewed, nextAction, nextWeekStart, savePlan, setDay, setTimes, windowDates, zonedNow } from './clockplan.js';
+import { addDays, applyPreset, autoVerdict, holidaysOn, isReviewed, minutesToNextAction, loadPlan, markReviewed, nextAction, nextWeekStart, savePlan, setDay, setTimes, windowDates, zonedNow } from './clockplan.js';
 import { loadHolidays, manualCooldownLeft } from './holidays.js';
 import { siteStatus } from './site.js';
 import { checkBrowser, healthStatus, startHealthChecks, stopHealthChecks } from './health.js';
@@ -218,7 +218,7 @@ function calendarState() {
     dates,
     days: Object.fromEntries(dates.map((d) => [d, plan.days[d] || { in: false, out: false, results: {} }])),
     // Published holidays, plus last year's dates (expectedFrom) for a year not published yet.
-    holidays: dates.flatMap((d) => holidaysOn(d, hol, hol.countries?.length ? hol.countries : AUTO_COUNTRIES).list),
+    holidays: dates.flatMap((d) => holidaysOn(d, hol, null).list), // every country in the list
     holidayCountries: hol.countries,
     holidayYears: hol.years || [],
     holidaysFetchedAt: hol.fetchedAt,

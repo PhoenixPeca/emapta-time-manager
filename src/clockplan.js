@@ -141,11 +141,12 @@ export const AUTO_COUNTRIES = ['PH', 'AU'];
  * window reaches January while only this year's list is out), from the latest published year on
  * the same day and month: fixed-date holidays such as New Year's Day and Australia Day repeat, and
  * any guess is put right when the real list arrives. With no list loaded at all, nothing is known.
+ * @param {string[]|null} countries  country codes ('PH', 'AU') to include; null for every country
  * @returns {{ known: boolean, from?: string, list: object[] }} `from`: the year used for a guess
  */
 export function holidaysOn(date, holidays, countries = AUTO_COUNTRIES) {
   const years = holidays?.fetchedAt ? holidays.years || [] : [];
-  const all = (holidays?.holidays || []).filter((h) => countries.includes(h.country));
+  const all = (holidays?.holidays || []).filter((h) => !countries || countries.includes(h.country));
   if (years.includes(date.slice(0, 4))) return { known: true, list: all.filter((h) => h.date === date) };
   const from = [...years].sort().at(-1);
   if (!from) return { known: false, list: [] };

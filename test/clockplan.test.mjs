@@ -255,6 +255,9 @@ test('holidays for a year not yet published come from the latest published year'
   assert.deepEqual(holidaysOn('2026-01-01', list).list.map((h) => h.date), ['2026-01-01']); // published: as listed
   assert.deepEqual(holidaysOn('2027-01-02', list), { known: true, from: '2026', list: [] });
   assert.deepEqual(holidaysOn('2027-01-01', { fetchedAt: null, years: [], holidays: [] }), { known: false, list: [] });
+  // The calendar shows every country in the list, whatever shape the file's country entries have.
+  const file = { ...list, countries: [{ code: 'PH', name: 'Philippines' }, { code: 'US', name: 'Other' }] };
+  assert.deepEqual(holidaysOn('2026-01-01', file, null).list.map((h) => h.country), ['PH', 'US']);
 });
 
 test('auto-schedule never touches days set by hand, and never adds an action whose warm-up has begun', () => {
