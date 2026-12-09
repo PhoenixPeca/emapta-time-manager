@@ -622,13 +622,36 @@ test('holiday dry run says whether the holiday prompt would be confirmed, and pr
   assert.match(no.message, /would not confirm Emapta's holiday prompt/);
 });
 
-test('only a clock-in a person chose may confirm the holiday prompt', async () => {
-  const { chosenByHand } = await import('../src/runner.js');
-  const plan = (day) => () => ({ days: { '2026-12-08': day } });
-  const cal = { calendar: { date: '2026-12-08', which: 'in', attempt: 1 } };
-  assert.equal(chosenByHand({ calendar: null }), true); // panel or command line
-  assert.equal(chosenByHand(cal, plan({ in: true, manual: true })), true); // switched on by hand
-  assert.equal(chosenByHand(cal, plan({ in: true, auto: true })), false); // auto-schedule
-  assert.equal(chosenByHand(cal, plan({ in: true })), false); // Weekdays preset
-  assert.equal(chosenByHand(cal, () => { throw new Error('unreadable'); }), false);
+test('the holiday prompt is confirmed only when a person chose to work the holiday', async () => {
+  const { holidayAnswer } = await import('../src/runner.js');
+  const list = () => ({ fetchedAt: '2026-12-01T00:00:00Z', years: ['2026'], holidays: [
+    { date: '2026-12-08', country: 'PH', name: 'Immaculate Conception' },
+    { date: '2026-12-25', country: 'PH', name: 'Christmas Day' },
+    { date: '2026-12-25', country: 'AU', name: 'Christmas Day' },
+  ] });
+  const at = (date, day, extra = {}) => [{ calendar: { date, which: 'in', attempt: 1 } }, { plan: () => ({ autoWeekdays: true, autoHolidays: [], days: { [date]: day }, ...extra }), holidays: list }];
+  const ask = (...a) => holidayAnswer(...a).confirm;
+  assert.equal(ask({ calendar: null }), true); // panel or command line
+  assert.equal(ask(...at('2026-12-08', { in: true, manual: true })), true); // switched on by hand
+  assert.equal(ask(...at('2026-12-08', { in: true, auto: true })), false); // auto-schedule, PH not ticked
+  assert.equal(ask(...at('2026-12-08', { in: true })), false); // Weekdays preset
+  // PH holidays ticked: auto-schedule (or Weekdays) put the day on, and the robot may answer.
+  const ph = holidayAnswer(...at('2026-12-08', { in: true, auto: true }, { autoHolidays: ['PH'] }));
+  assert.deepEqual(ph, { confirm: true, why: 'auto-schedule is set to work PH holidays' });
+  // Auto-schedule switched off afterwards: the days it filled stay on, and so does the answer.
+  assert.equal(ask(...at('2026-12-08', { in: true, auto: true }, { autoHolidays: ['PH'], autoWeekdays: false })), true);
+  assert.equal(ask(...at('2026-12-25', { in: true, auto: true }, { autoHolidays: ['PH'] })), false); // also an AU holiday
+  assert.equal(ask(...at('2026-12-25', { in: true, auto: true }, { autoHolidays: ['PH', 'AU'] })), true);
+  assert.equal(ask(...at('2026-12-09', { in: true, auto: true }, { autoHolidays: ['PH'] })), false); // not a holiday on the list
+  assert.equal(ask({ calendar: { date: '2026-12-08' } }, { plan: () => { throw new Error('unreadable'); } }), false);
+});
+
+test('a holiday left unanswered says why in the alert', async () => {
+  process.env.ALLOW_CLOCK_ACTIONS = 'yes';
+  const page = holidayPage();
+  await assert.rejects(
+    runShiftAction(page, 'clock-in', { live: true, note, holidayWhy: 'this day was not switched on by hand, and auto-schedule is not set to work this holiday' }),
+    (e) => /did not clock in: this day was not switched on by hand, and auto-schedule is not set to work this holiday\./.test(e.message),
+  );
+  delete process.env.ALLOW_CLOCK_ACTIONS;
 });

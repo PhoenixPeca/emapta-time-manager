@@ -364,7 +364,7 @@ export function applyAutoSchedule(now = new Date()) {
     savePlan(plan);
     const on = [...new Set(changes.filter((c) => c.on).map((c) => c.date))];
     const off = [...new Set(changes.filter((c) => !c.on).map((c) => c.date))];
-    console.log(`Auto-schedule:${on.length ? ` switched on ${on.join(', ')}` : ''}${off.length ? ` switched off ${off.join(', ')} (now a holiday)` : ''}`);
+    console.log(`Auto-schedule:${on.length ? ` switched on ${on.join(', ')}` : ''}${off.length ? ` switched off ${off.join(', ')} (holiday)` : ''}`);
   }
   return changes;
 }
@@ -379,7 +379,8 @@ export function upkeep(now = new Date()) {
       console.error(`Daily cleanup: ${e.message}`);
     }
   }
-  const key = `${date}|${loadHolidays().fetchedAt}|${loadPlan().autoWeekdays}`;
+  const plan = loadPlan();
+  const key = `${date}|${loadHolidays().fetchedAt}|${plan.autoWeekdays}|${plan.autoHolidays.join(',')}`;
   if (key !== autoKey) {
     autoKey = key;
     try {

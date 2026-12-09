@@ -157,11 +157,13 @@ export async function runShiftAction(page, action, opts) {
   }
 
   // On a holiday Emapta asks "Start a shift on a Holiday?" after Clock-in, warning that it may need
-  // review and cancels approved leave. The robot answers Clock In only when a person chose this
-  // clock-in (`confirmHoliday`, decided by the runner); otherwise it leaves the question unanswered.
+  // review and cancels approved leave. The robot answers Clock In only when a person chose to work
+  // it (`confirmHoliday`, decided by the runner, which says why in `holidayWhy`); otherwise it
+  // leaves the question unanswered.
   const holiday = action === 'clock-in' && rx.holiday.test(shift.summary || '') ? shift.summary.replace(rx.shiftCard, '').trim() : null;
   const confirmHoliday = opts.confirmHoliday === true;
-  if (holiday) note(`My Shift marks today as a holiday ("${holiday.slice(0, 100)}"): Emapta will ask to confirm, and the robot will ${confirmHoliday ? 'confirm, since this clock-in was chosen by hand' : 'not confirm, since this day was not switched on by hand'}`);
+  const holidayWhy = opts.holidayWhy || (confirmHoliday ? 'this clock-in was chosen by hand' : 'this day was not switched on by hand');
+  if (holiday) note(`My Shift marks today as a holiday ("${holiday.slice(0, 100)}"): Emapta will ask to confirm, and the robot will ${confirmHoliday ? 'confirm' : 'not confirm'}, since ${holidayWhy}`);
 
   if (!live) {
     await markButton(page, plan.button, 'Dry run · not pressed');
@@ -179,7 +181,7 @@ export async function runShiftAction(page, action, opts) {
   if (opts.aborted?.()) throw Object.assign(new Error('Run was stopped before pressing'), { notClicked: true });
   try {
     const seen = {};
-    const res = await pressAndConfirm(page, action, spec, { live, note, holiday, confirmHoliday, seen });
+    const res = await pressAndConfirm(page, action, spec, { live, note, holiday, confirmHoliday, holidayWhy, seen });
     if (seen.holiday) res.message = `${res.message} · holiday prompt confirmed`;
     return res;
   } catch (e) {
@@ -188,7 +190,7 @@ export async function runShiftAction(page, action, opts) {
   }
 }
 
-async function pressAndConfirm(page, action, spec, { live, note, holiday = null, confirmHoliday = false, seen = {} }) {
+async function pressAndConfirm(page, action, spec, { live, note, holiday = null, confirmHoliday = false, holidayWhy = '', seen = {} }) {
   const pressed = await pressGuarded(page, spec.button, { live });
   note(`LIVE: pressed "${pressed}"`);
   let confirmedDialog = false;
@@ -286,11 +288,11 @@ async function pressAndConfirm(page, action, spec, { live, note, holiday = null,
           const which = holiday ? ` (My Shift: "${holiday.slice(0, 100)}")` : '';
           if (!confirmHoliday) {
             throw Object.assign(
-              new Error(`Emapta asked to confirm clocking in on a holiday${which}, warning that it may need review and cancels approved leave. This day was switched on by auto-schedule or Weekdays, not by hand, so the robot left the question unanswered and did not clock in. If you are working today, clock in on MyEmapta yourself.`),
+              new Error(`Emapta asked to confirm clocking in on a holiday${which}, warning that it may need review and cancels approved leave. The robot left the question unanswered and did not clock in: ${holidayWhy || 'this day was not switched on by hand'}. If you are working today, clock in on MyEmapta yourself.`),
               { clicked: true },
             );
           }
-          note(`Emapta asks to confirm clocking in on a holiday${which}; confirming, since this clock-in was chosen by hand`);
+          note(`Emapta asks to confirm clocking in on a holiday${which}; confirming, since ${holidayWhy || 'this clock-in was chosen by hand'}`);
           await pressGuarded(page, exact(answer), { live }).catch((e) => {
             throw Object.assign(e, { afterPress: true });
           });

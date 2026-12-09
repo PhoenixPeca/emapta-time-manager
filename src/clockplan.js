@@ -13,6 +13,8 @@ export const RETAIN_DAYS = 14;
 // period), up to this many attempts in total, this many minutes apart.
 export const MAX_ACTION_ATTEMPTS = 3;
 export const RETRY_DELAY_MINUTES = 3;
+// The holiday lists auto-schedule reads (MyEmapta also lists other countries).
+export const AUTO_COUNTRIES = ['PH', 'AU'];
 
 const DEFAULTS = {
   timezone: TIMEZONE,
@@ -24,17 +26,22 @@ const DEFAULTS = {
   // time is stopped so it can never delay the action.
   warmupMinutes: 10,
   days: {},
+  // Countries whose weekday holidays auto-schedule works too (see autoVerdict). None by default.
+  autoHolidays: [],
 };
 
 export function loadPlan() {
   try {
     const saved = JSON.parse(fs.readFileSync(FILE, 'utf8'));
     // Time zone and warm-up timing are fixed by the code, not by an older saved plan.
-    return { ...DEFAULTS, ...saved, timezone: TIMEZONE, warmupMinutes: DEFAULTS.warmupMinutes, times: { ...DEFAULTS.times, ...saved.times }, days: saved.days || {}, reviewedWeeks: saved.reviewedWeeks || {}, autoWeekdays: saved.autoWeekdays === true };
+    return { ...DEFAULTS, ...saved, timezone: TIMEZONE, warmupMinutes: DEFAULTS.warmupMinutes, times: { ...DEFAULTS.times, ...saved.times }, days: saved.days || {}, reviewedWeeks: saved.reviewedWeeks || {}, autoWeekdays: saved.autoWeekdays === true, autoHolidays: holidayChoice(saved.autoHolidays) };
   } catch {
     return structuredClone(DEFAULTS);
   }
 }
+
+/** Holiday countries for auto-schedule, from a saved or posted list: known codes only, in order. */
+export const holidayChoice = (list) => (Array.isArray(list) ? AUTO_COUNTRIES.filter((c) => list.includes(c)) : []);
 
 export function savePlan(plan) {
   writeJsonAtomic(FILE, plan);
@@ -131,10 +138,10 @@ export function setDay(plan, date, changes, now = new Date(), { by = 'hand' } = 
 
 // ---- Auto-schedule ---------------------------------------------------------------------------
 // When on, every weekday with no Philippine or Australian holiday gets both actions switched on,
-// across the whole window, and again each day as a new day enters it. Weekends and holidays are
-// left alone for people to decide, as is any day changed by hand. It never switches on an action
-// today whose warm-up has already begun.
-export const AUTO_COUNTRIES = ['PH', 'AU'];
+// across the whole window, and again each day as a new day enters it. Holidays of a country ticked
+// in `plan.autoHolidays` count as working days too. Weekends and other holidays are left alone for
+// people to decide, as is any day changed by hand. It never switches on an action today whose
+// warm-up has already begun.
 
 /**
  * The holidays on a date. From that year's list once MyEmapta has published it. Until then (the
@@ -154,15 +161,22 @@ export function holidaysOn(date, holidays, countries = AUTO_COUNTRIES) {
   return { known: true, from, list: all.filter((h) => h.date === same).map((h) => ({ ...h, date, expectedFrom: from })) };
 }
 
-/** Whether a day is a working day for auto-schedule, or why not (for display). */
-export function autoVerdict(date, holidays) {
+/**
+ * Whether a day is a working day for auto-schedule, or why not (for display).
+ * @param {string[]} workHolidays  countries whose holidays are worked ('PH', 'AU'). A weekday is
+ *   worked only when every holiday on it is from one of them: Christmas Day, a holiday in both
+ *   countries, needs both.
+ * @returns {{ working: boolean, reason?: string, unknown?: boolean, from?: string, holidays?: object[] }}
+ *   `holidays`: on a working day, the holidays being worked (empty on an ordinary day)
+ */
+export function autoVerdict(date, holidays, workHolidays = []) {
   const wd = weekday(date);
   if (wd === 0 || wd === 6) return { working: false, reason: 'weekend' };
   const on = holidaysOn(date, holidays);
   if (!on.known) return { working: false, reason: 'unknown', unknown: true };
-  const hol = on.list[0];
+  const hol = on.list.find((h) => !workHolidays.includes(h.country));
   if (hol) return { working: false, reason: `${hol.country} holiday: ${hol.name}${on.from ? ` (its date in ${on.from})` : ''}`, from: on.from };
-  return { working: true, from: on.from };
+  return { working: true, from: on.from, holidays: on.list };
 }
 
 /**
@@ -176,8 +190,11 @@ export function autoSchedule(plan, holidays, now = new Date()) {
   for (const date of windowDates(plan, now)) {
     const day = plan.days[date] || { in: false, out: false, results: {} };
     if (day.manual) continue;
-    const verdict = autoVerdict(date, holidays);
+    const verdict = autoVerdict(date, holidays, plan.autoHolidays || []);
     if (verdict.unknown) continue;
+    // A day whose clock-in or clock-out already ran keeps its other action: switching off the
+    // clock-out of a day already clocked in would leave the shift open.
+    const underway = Boolean(day.results?.in || day.results?.out);
     let touched = false;
     for (const which of ['in', 'out']) {
       if (day.results?.[which]) continue;
@@ -187,8 +204,9 @@ export function autoSchedule(plan, holidays, now = new Date()) {
         day[which] = true;
         changes.push({ date, which, on: true });
         touched = true;
-      } else if (!verdict.working && day[which] && day.auto) {
-        // A day auto-schedule switched on that has since become a holiday.
+      } else if (!verdict.working && day[which] && day.auto && !underway) {
+        // A day auto-schedule switched on that has since become a holiday, or whose holidays are
+        // no longer ticked.
         day[which] = false;
         changes.push({ date, which, on: false });
         touched = true;

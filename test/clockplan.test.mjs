@@ -279,6 +279,57 @@ test('auto-schedule switches off a day it filled that later became a holiday, bu
   assert.deepEqual([p.days['2026-12-09'].in, p.days['2026-12-09'].out], [true, true]);
 });
 
+test('auto-schedule works the holidays of the countries ticked, and only days whose every holiday is ticked', () => {
+  const now = at('2026-12-03', '05:00');
+  const list = hols([
+    { date: '2026-12-08', country: 'PH', name: 'Immaculate Conception' }, // Tue
+    { date: '2026-12-10', country: 'AU', name: 'Test AU' }, // Thu
+    { date: '2026-12-25', country: 'PH', name: 'Christmas Day' }, // Fri, both countries
+    { date: '2026-12-25', country: 'AU', name: 'Christmas Day' },
+    { date: '2026-12-26', country: 'AU', name: 'Boxing Day' }, // Sat: weekends stay off
+  ]);
+  const p = { ...plan(), autoWeekdays: true, autoHolidays: ['PH'] };
+  autoSchedule(p, list, now);
+  const on = (d) => [p.days[d]?.in, p.days[d]?.out];
+  assert.deepEqual(on('2026-12-08'), [true, true]); // PH holiday, PH ticked
+  assert.equal(p.days['2026-12-08'].auto, true);
+  assert.deepEqual(on('2026-12-10'), [undefined, undefined]); // AU holiday, AU not ticked
+  assert.deepEqual(on('2026-12-25'), [undefined, undefined]); // also an AU holiday
+  p.autoHolidays = ['PH', 'AU'];
+  autoSchedule(p, list, now);
+  assert.deepEqual(on('2026-12-10'), [true, true]);
+  assert.deepEqual(on('2026-12-25'), [true, true]);
+  assert.deepEqual(on('2026-12-26'), [undefined, undefined]);
+  // Unticking switches those days off again; a day set by hand is left as it is.
+  setDay(p, '2026-12-10', { out: false }, now);
+  p.autoHolidays = [];
+  autoSchedule(p, list, now);
+  assert.deepEqual(on('2026-12-08'), [false, false]);
+  assert.deepEqual(on('2026-12-25'), [false, false]);
+  assert.deepEqual(on('2026-12-10'), [true, false]);
+});
+
+test('a holiday day already clocked in keeps its clock-out when its holidays are unticked', () => {
+  const p = { ...plan(), autoWeekdays: true, autoHolidays: ['PH'] };
+  const list = hols([{ date: '2026-12-08', country: 'PH', name: 'Immaculate Conception' }]);
+  autoSchedule(p, list, at('2026-12-08', '05:00'));
+  p.days['2026-12-08'].results = { in: { status: 'delivered', mode: 'live', clicked: true } };
+  p.autoHolidays = [];
+  autoSchedule(p, list, at('2026-12-08', '10:00'));
+  assert.deepEqual([p.days['2026-12-08'].in, p.days['2026-12-08'].out], [true, true]);
+});
+
+test('autoVerdict names the holidays it works', async () => {
+  const { autoVerdict } = await import('../src/clockplan.js');
+  const list = hols([{ date: '2026-12-08', country: 'PH', name: 'Immaculate Conception' }, { date: '2026-12-08', country: 'US', name: 'Not counted' }]);
+  assert.deepEqual(autoVerdict('2026-12-08', list), { working: false, reason: 'PH holiday: Immaculate Conception', from: undefined });
+  const yes = autoVerdict('2026-12-08', list, ['PH']);
+  assert.equal(yes.working, true);
+  assert.deepEqual(yes.holidays.map((h) => h.country), ['PH']);
+  assert.deepEqual(autoVerdict('2026-12-09', list, ['PH']).holidays, []); // an ordinary day
+  assert.equal(autoVerdict('2026-12-12', list, ['PH', 'AU']).working, false); // Saturday
+});
+
 test('a preset hands days back to auto-schedule', () => {
   const p = { ...plan(), autoWeekdays: true };
   const now = at('2026-12-03', '05:00');

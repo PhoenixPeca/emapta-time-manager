@@ -8,8 +8,8 @@ import { mailboxCursor, waitForCode } from './imap.js';
 import { sendPushover } from './pushover.js';
 import { afterLogin } from './after-login.js';
 import { ACTIONS, liveAllowed, runShiftAction } from './shift.js';
-import { collectHolidays, markFetchAttempt } from './holidays.js';
-import { loadPlan } from './clockplan.js';
+import { collectHolidays, loadHolidays, markFetchAttempt } from './holidays.js';
+import { autoVerdict, loadPlan } from './clockplan.js';
 import { site } from './site.js';
 
 export const STEPS = [
@@ -226,18 +226,30 @@ export function waitForIdle(ms) {
 }
 
 /**
- * Whether a person chose this clock action, so Emapta's "Start a shift on a Holiday?" may be
- * answered Clock In: a run started from the panel or the command line, or a calendar day switched
- * on by hand. Auto-schedule and Weekdays switch on only days the holiday list calls working days,
- * so a holiday on one of those is one the list missed, and nobody chose to work it.
+ * Whether Emapta's "Start a shift on a Holiday?" may be answered Clock In, and why (for the log
+ * and the alert). Yes when a person chose to work it: a run started from the panel or the command
+ * line, a calendar day switched on by hand, or a day whose every holiday is from a country ticked
+ * for auto-schedule to work (still so after auto-schedule is switched off: the days it filled stay
+ * as they are). Otherwise no: auto-schedule and Weekdays switch on only days the holiday list
+ * calls working days, so a holiday on one of those is one the list missed, and nobody chose to
+ * work it.
+ * @returns {{ confirm: boolean, why: string }}
  */
-export function chosenByHand(run, plan = loadPlan) {
-  if (!run.calendar) return true;
+export function holidayAnswer(run, { plan = loadPlan, holidays = loadHolidays } = {}) {
+  if (!run.calendar) return { confirm: true, why: 'this clock-in was started by hand' };
   try {
-    return plan().days?.[run.calendar.date]?.manual === true;
+    const p = plan();
+    const date = run.calendar.date;
+    if (p.days?.[date]?.manual === true) return { confirm: true, why: 'this day was switched on by hand' };
+    if (p.autoHolidays?.length) {
+      const verdict = autoVerdict(date, holidays(), p.autoHolidays);
+      const worked = [...new Set((verdict.holidays || []).map((h) => h.country))];
+      if (verdict.working && worked.length) return { confirm: true, why: `auto-schedule is set to work ${worked.join(' and ')} holidays` };
+    }
   } catch {
-    return false;
+    // Unreadable calendar or holidays: nobody's choice can be shown, so the question is left.
   }
+  return { confirm: false, why: 'this day was not switched on by hand, and auto-schedule is not set to work this holiday' };
 }
 
 // Kept by a full reset: the panel's sign-in key (so you stay signed in) and a hand-written
@@ -561,7 +573,8 @@ async function execute(run, { notify = true, action = 'capture', live = false, l
       step('shift', 'active', live ? 'Live' : 'Dry run');
       if (stopReason) throw Object.assign(new Error(stopReason), { step: 'shift' });
       try {
-        const res = await runShiftAction(page, action, { live, note, aborted: stopped, confirmHoliday: chosenByHand(run) });
+        const answer = action === 'clock-in' ? holidayAnswer(run) : { confirm: false, why: '' };
+        const res = await runShiftAction(page, action, { live, note, aborted: stopped, confirmHoliday: answer.confirm, holidayWhy: answer.why });
         run.clicked = res.clicked;
         run.outcome = res.outcome;
         fs.writeFileSync(path.join(dir, 'shift.png'), res.image);

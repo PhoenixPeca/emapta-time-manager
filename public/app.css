@@ -245,7 +245,16 @@ body[data-view="calendar"] .run-only { display: none !important; }
 
 /* ---------- Clock calendar ---------- */
 .cal-controls { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px 24px; }
+.cal-settings { display: flex; flex-wrap: wrap; align-items: end; gap: 14px 32px; }
 .cal-times { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 16px; }
+/* Holidays auto-schedule works too: a legend over two switches, aligned with the time fields. */
+.cal-hol-work { border: 0; margin: 0; padding: 0; min-width: 0; }
+.cal-hol-work legend { padding: 0; margin-bottom: 4px; font-size: var(--meta); color: var(--graphite); }
+.cal-hol-opts { display: flex; flex-wrap: wrap; gap: 10px; }
+.hol-opt { gap: 7px; padding-inline: 12px 14px; }
+.hol-opt .hol-tag { font-size: 11px; }
+.cal-hol-work:disabled .hol-opt { opacity: .5; cursor: default; }
+.cal-hol-work:disabled .hol-opt:hover { background: transparent; border-color: var(--paper-line); }
 .cal-times .field input { min-width: 0; width: 130px; font-variant-numeric: tabular-nums; }
 .cal-holidays-meta { font-size: var(--meta); color: var(--graphite); display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
 /* One section per month. Its name and weekday row stay pinned while that month scrolls past. */
@@ -525,7 +534,7 @@ button.thumb:hover { border-color: #a9a69c; }
 @keyframes confirm-in { from { opacity: 0; transform: translateY(8px); } }
 @keyframes fade-in { from { opacity: 0; } }
 .confirm-title { font-size: 17px; font-weight: 650; letter-spacing: -.005em; }
-.confirm-body { margin-top: 8px; font-size: 14px; line-height: 1.5; color: var(--graphite); text-wrap: pretty; }
+.confirm-body { margin-top: 8px; font-size: 14px; line-height: 1.5; color: var(--graphite); text-wrap: pretty; white-space: pre-line; }
 .confirm-body:empty { display: none; }
 .confirm-type { margin-top: 16px; }
 .confirm-type[hidden] { display: none; }

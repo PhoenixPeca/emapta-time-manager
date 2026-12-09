@@ -9,7 +9,7 @@ import { applyAutoSchedule, initScheduler, nextRun, schedulerHealth, stopSchedul
 import { testImap } from './imap.js';
 import { sendPushover } from './pushover.js';
 import { liveAllowed } from './shift.js';
-import { addDays, applyPreset, autoVerdict, holidaysOn, isReviewed, minutesToNextAction, loadPlan, markReviewed, nextAction, nextWeekStart, savePlan, setDay, setTimes, windowDates, zonedNow } from './clockplan.js';
+import { addDays, applyPreset, AUTO_COUNTRIES, autoVerdict, holidayChoice, holidaysOn, isReviewed, minutesToNextAction, loadPlan, markReviewed, nextAction, nextWeekStart, savePlan, setDay, setTimes, windowDates, zonedNow } from './clockplan.js';
 import { loadHolidays, manualCooldownLeft } from './holidays.js';
 import { siteStatus } from './site.js';
 import { checkBrowser, healthStatus, startHealthChecks, stopHealthChecks } from './health.js';
@@ -223,6 +223,8 @@ function calendarState() {
     holidayYears: hol.years || [],
     holidaysFetchedAt: hol.fetchedAt,
     autoWeekdays: plan.autoWeekdays,
+    // Countries whose weekday holidays auto-schedule works too.
+    autoHolidays: plan.autoHolidays,
     // Weekdays auto-schedule can't decide yet: no holiday list is loaded at all.
     autoWaiting: dates.filter((d) => autoVerdict(d, hol).unknown && !plan.days[d]?.manual),
     // Years in the window scheduled on another year's holiday dates, as { year: from }.
@@ -261,15 +263,21 @@ app.put('/api/calendar/times', (req, res) => {
   }
 });
 
-// Auto-schedule on or off. Switching it on fills the window straight away.
+// Auto-schedule on or off, and which countries' holidays it works ({ holidays: ['PH'] }). Either
+// change is applied to the window straight away.
 app.put('/api/calendar/auto', (req, res) => {
-  const { on } = req.body || {};
-  if (typeof on !== 'boolean') return res.status(400).json({ error: 'Expected { on: true|false }' });
+  const { on, holidays } = req.body || {};
+  const badOn = on !== undefined && typeof on !== 'boolean';
+  const badHolidays = holidays !== undefined && (!Array.isArray(holidays) || holidays.some((c) => !AUTO_COUNTRIES.includes(c)));
+  if (badOn || badHolidays || (on === undefined && holidays === undefined)) {
+    return res.status(400).json({ error: `Expected { on: true|false } and/or { holidays: [${AUTO_COUNTRIES.map((c) => `"${c}"`).join(', ')}] }` });
+  }
   const plan = loadPlan();
-  plan.autoWeekdays = on;
+  if (on !== undefined) plan.autoWeekdays = on;
+  if (holidays !== undefined) plan.autoHolidays = holidayChoice(holidays);
   savePlan(plan);
   const changes = applyAutoSchedule();
-  res.json({ ...calendarState(), autoChanged: changes.length });
+  res.json({ ...calendarState(), autoChanged: changes.length, autoOn: changes.filter((c) => c.on).length, autoOff: changes.filter((c) => !c.on).length });
 });
 
 // Presets over the whole window (clockplan.js applyPreset): weekdays that are not Philippine
@@ -281,6 +289,8 @@ app.post('/api/calendar/preset', (req, res) => {
   if (preset === 'clear') plan.autoWeekdays = false;
   const { skipped, unknown } = applyPreset(plan, preset, loadHolidays());
   savePlan(plan);
+  // Weekdays hands every day back to auto-schedule: let it put back the holidays it is set to work.
+  if (preset === 'weekdays' && plan.autoWeekdays) applyAutoSchedule();
   res.json({ ...calendarState(), skipped, unknown });
 });
 

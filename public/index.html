@@ -50,7 +50,7 @@
           <p class="cal-auto-note" id="cal-auto-note" hidden></p>
         </div>
         <div class="actions">
-          <label class="btn ghost auto-toggle" title="Switch on clock-in and clock-out for every weekday without a Philippine or Australian holiday. Weekends, holidays and days you change by hand are left to you.">
+          <label class="btn ghost auto-toggle" title="Switch on clock-in and clock-out for every weekday without a Philippine or Australian holiday. Weekends, holidays you haven't ticked below, and days you change by hand are left to you.">
             <input type="checkbox" id="cal-auto">
             <span>Auto-schedule</span>
           </label>
@@ -61,12 +61,21 @@
       </header>
 
       <div class="cal-controls">
-        <form class="cal-times" id="cal-times">
-          <label class="field"><span>Clock-in</span><input type="time" id="cal-in" required></label>
-          <label class="field"><span>Clock-out</span><input type="time" id="cal-out" required></label>
-          <button class="btn ghost" type="submit">Save</button>
-          <span class="form-msg" id="cal-times-msg" role="status"></span>
-        </form>
+        <div class="cal-settings">
+          <form class="cal-times" id="cal-times">
+            <label class="field"><span>Clock-in</span><input type="time" id="cal-in" required></label>
+            <label class="field"><span>Clock-out</span><input type="time" id="cal-out" required></label>
+            <button class="btn ghost" type="submit">Save</button>
+            <span class="form-msg" id="cal-times-msg" role="status"></span>
+          </form>
+          <fieldset class="cal-hol-work" id="cal-hol-work">
+            <legend>Auto-schedule also on</legend>
+            <div class="cal-hol-opts">
+              <label class="btn ghost auto-toggle hol-opt"><input type="checkbox" value="PH"><span class="hol-tag ph">PH</span><span>holidays</span></label>
+              <label class="btn ghost auto-toggle hol-opt"><input type="checkbox" value="AU"><span class="hol-tag au">AU</span><span>holidays</span></label>
+            </div>
+          </fieldset>
+        </div>
         <p class="cal-holidays-meta">
           <span id="cal-hol-meta"></span>
           <button class="link-btn" type="button" id="cal-hol-refresh" title="Fetch holidays from MyEmapta now">Refresh</button>

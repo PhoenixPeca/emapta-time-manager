@@ -512,6 +512,11 @@ function chipFor(date, which, day) {
     <span>${label}</span><span class="t">${short}</span></button>`;
 }
 
+// Holiday lists auto-schedule reads, and may be set to work (src/clockplan.js AUTO_COUNTRIES).
+const HOLIDAY_COUNTRIES = ['PH', 'AU'];
+const COUNTRY_NAME = { PH: 'Philippine', AU: 'Australian' };
+const shortDate = (d) => `${DOW[dow(d)]} ${Number(d.slice(8))} ${MONTHS[Number(d.slice(5, 7)) - 1]}`;
+
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const isWeekend = (date) => dow(date) % 6 === 0;
 const WEEKEND_NOTE = "Weekend: clocking in or out isn't recommended.";
@@ -522,7 +527,16 @@ function dayCell(d, first, last) {
   const hols = cal.holidays.filter((h) => h.date === d);
   const [, m, dd] = d.split('-');
   const weekend = isWeekend(d);
-  const owner = inWindow && cal.autoWeekdays ? (day.manual ? 'Set by hand. Auto-schedule leaves this day alone.' : day.auto ? 'Switched on by auto-schedule.' : '') : '';
+  const worked = day.auto && (day.in || day.out) && hols.some((h) => cal.autoHolidays.includes(h.country));
+  const owner = inWindow && cal.autoWeekdays
+    ? day.manual
+      ? 'Set by hand. Auto-schedule leaves this day alone.'
+      : worked
+        ? "Switched on by auto-schedule, which is set to work this holiday. The robot answers Emapta's holiday question with Clock In."
+        : day.auto
+          ? 'Switched on by auto-schedule.'
+          : ''
+    : '';
   const title = [inWindow && weekend ? WEEKEND_NOTE : '', owner].filter(Boolean).join(' ');
   const cls = ['day', inWindow ? '' : 'outside', weekend ? 'weekend' : '', d === cal.today ? 'today' : '', d < cal.today ? 'past' : '']
     .filter(Boolean)
@@ -592,15 +606,94 @@ function renderCalendar() {
   const auto = $('cal-auto');
   auto.checked = cal.autoWeekdays;
   auto.closest('label').classList.toggle('on', cal.autoWeekdays);
+  const work = cal.autoHolidays;
+  const holWork = $('cal-hol-work');
+  holWork.disabled = !cal.autoWeekdays;
+  holWork.title = cal.autoWeekdays
+    ? "Tick a country to schedule its weekday holidays like any weekday. On those days the robot answers Emapta's holiday question with Clock In. A holiday in both countries needs both ticked."
+    : 'Switch on Auto-schedule to change these. Holidays it already switched on keep them.';
+  for (const box of holWork.querySelectorAll('input')) {
+    box.checked = work.includes(box.value);
+    box.closest('label').classList.toggle('on', box.checked);
+  }
   const note = $('cal-auto-note');
   note.hidden = !cal.autoWeekdays;
   if (cal.autoWeekdays) {
     const waiting = cal.autoWaiting.filter((d) => dow(d) % 6 !== 0);
+    const skip = HOLIDAY_COUNTRIES.filter((c) => !work.includes(c));
+    const which = !work.length ? 'Weekdays without a PH or AU holiday' : !skip.length ? 'Every weekday, PH and AU holidays included' : `Weekdays, ${work.join(' and ')} holidays included, ${skip.join(' and ')} holidays skipped`;
     note.textContent = waiting.length
       ? `Auto-schedule on · ${waiting.length} weekday${waiting.length === 1 ? '' : 's'} left for you until holidays are loaded`
-      : `Auto-schedule on · Weekdays without a PH or AU holiday${guessed.length ? `, using ${guessed.map(([y, from]) => `${from}'s holiday dates for ${y} until its list is published`).join(' and ')}` : ''}. Days you change stay as you set them.`;
+      : `Auto-schedule on · ${which}${guessed.length ? `, using ${guessed.map(([y, from]) => `${from}'s holiday dates for ${y} until its list is published`).join(' and ')}` : ''}. Days you change stay as you set them.`;
   }
 }
+
+/**
+ * Weekday holidays of `country` in the calendar, with `work` ticked: those auto-schedule switches
+ * on, and those another country's unticked holiday on the same day keeps off. Days set by hand are
+ * left out (auto-schedule doesn't touch them).
+ */
+function holidayDays(country, work) {
+  const byDate = new Map();
+  for (const h of cal.holidays) if (HOLIDAY_COUNTRIES.includes(h.country)) byDate.set(h.date, [...(byDate.get(h.date) || []), h]);
+  const open = [];
+  const blocked = [];
+  for (const [date, list] of byDate) {
+    const own = list.find((h) => h.country === country);
+    if (!own || isWeekend(date) || cal.days[date]?.manual) continue;
+    (list.some((h) => !work.includes(h.country)) ? blocked : open).push({ date, name: own.name, expected: Boolean(own.expectedFrom) });
+  }
+  return { open, blocked };
+}
+
+// One day per line ("Fri 25 Dec · Christmas Day"); a long list ends with how many more.
+const listDays = (xs, max = 6) => {
+  const shown = xs.slice(0, max).map((x) => `${shortDate(x.date)} · ${x.name}${x.expected ? ' (expected)' : ''}`);
+  return [...shown, ...(xs.length > max ? [`and ${xs.length - max} more`] : [])].join('\n');
+};
+
+$('cal-hol-work').addEventListener('change', async (e) => {
+  const box = e.target;
+  const country = box.value;
+  const work = HOLIDAY_COUNTRIES.filter((c) => (c === country ? box.checked : cal.autoHolidays.includes(c)));
+  if (box.checked) {
+    const { open, blocked } = holidayDays(country, work);
+    const other = HOLIDAY_COUNTRIES.find((c) => c !== country);
+    const ok = await confirmAction({
+      title: `Auto-schedule ${country} holidays too?`,
+      body: [
+        open.length
+          ? `Switches on clock-in and clock-out for these weekdays, and for later ${COUNTRY_NAME[country]} holidays as they enter the calendar:\n${listDays(open)}`
+          : `No ${COUNTRY_NAME[country]} holiday falls on a weekday in the next two months. Later ones are switched on as they enter the calendar.`,
+        `On those days Emapta asks "Start a shift on a Holiday?", warning that it may need review and cancels approved leave. The robot answers Clock In.`,
+        blocked.length
+          ? `${blocked.length === 1 ? `This is an ${other} holiday too, and stays` : `These are ${other} holidays too, and stay`} off unless ${other} holidays are ticked:\n${listDays(blocked)}`
+          : '',
+        'Weekends and days you set by hand stay as they are.',
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      confirm: `Work ${country} holidays`,
+    });
+    if (!ok) {
+      box.checked = false;
+      return;
+    }
+  }
+  box.disabled = true;
+  try {
+    cal = await api('/api/calendar/auto', { method: 'PUT', body: JSON.stringify({ holidays: work }) });
+    renderCalendar();
+    const n = box.checked ? cal.autoOn : cal.autoOff;
+    const actions = n ? ` · ${n} clock action${n === 1 ? '' : 's'} ${box.checked ? 'added' : 'removed'}` : '';
+    toast(box.checked ? `Auto-schedule works ${country} holidays${actions}` : `${country} holidays left to you again${actions}`);
+  } catch (err) {
+    box.checked = !box.checked;
+    toast(err.message, true);
+  } finally {
+    box.disabled = !cal.autoWeekdays;
+  }
+});
 
 $('cal-grid').addEventListener('click', async (e) => {
   const chip = e.target.closest('.chip[data-date]');
@@ -638,7 +731,7 @@ const presetHolidayNote = () => {
 $('cal-weekdays').addEventListener('click', async () => {
   const ok = await confirmAction({
     title: 'Schedule every weekday?',
-    body: `Turns on clock-in and clock-out for Monday to Friday over the next two months, skipping Philippine holidays. Weekends and holidays are turned off, replacing any days you set by hand.${presetHolidayNote()}${cal?.autoWeekdays ? ' Every day goes back to auto-schedule.' : ''}`,
+    body: `Turns on clock-in and clock-out for Monday to Friday over the next two months, skipping Philippine holidays. Weekends and holidays are turned off, replacing any days you set by hand.${presetHolidayNote()}${cal?.autoWeekdays ? ` Every day goes back to auto-schedule${cal.autoHolidays.length ? `, which switches ${cal.autoHolidays.join(' and ')} holidays back on` : ''}.` : ''}`,
     confirm: 'Schedule weekdays',
   });
   if (!ok) return;
